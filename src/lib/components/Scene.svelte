@@ -1,10 +1,32 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Office, type SceneInput, type Sky, type Thing } from '$lib/scene/office';
-	import { ROLE_NAME, ROLES, type Role, type RunState, type Speaker, type Speech } from '$lib/types';
+	import { placeBubble, tailOf, type Head, type Spot } from '$lib/scene/bubbles';
+	import { Office, type Rect, type SceneInput, type Sky, type Thing } from '$lib/scene/office';
+	import { ROLE_NAME, ROLES, type OfficeEvent, type Role, type RunState, type Speaker, type Speech, type UpgradeId, type Vibe } from '$lib/types';
 
 	type Target = Role | 'client' | Thing;
-	let { run, hour, sky, bubbles = true, away = false, frozen = false, coffee = 0, reserve = 0, fill = false, onPick, onCamera }: { run: RunState | null; hour: number; sky: Sky; bubbles?: boolean; away?: boolean; frozen?: boolean; coffee?: number; reserve?: number; fill?: boolean; onPick?: (what: Target, x: number, y: number) => void; onCamera?: () => void } = $props();
+	let {
+		run, hour, sky, bubbles = true, away = false, frozen = false, coffee = 0, reserve = 0, fill = false,
+		vibe = 'normal', upgrades = [], event = null, sick = [], petted = false, onPick, onCamera
+	}: {
+		run: RunState | null;
+		hour: number;
+		sky: Sky;
+		bubbles?: boolean;
+		away?: boolean;
+		frozen?: boolean;
+		coffee?: number;
+		reserve?: number;
+		fill?: boolean;
+		vibe?: Vibe;
+		upgrades?: UpgradeId[];
+		event?: { kind: OfficeEvent; generator?: boolean } | null;
+		sick?: Role[];
+		petted?: boolean;
+		onPick?: (what: Target, x: number, y: number) => void;
+		onCamera?: () => void;
+	} = $props();
+	const alert = $derived(event?.kind === 'alert');
 
 	let stage: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
@@ -16,30 +38,51 @@
 	 * Бабли йдуть чергою по кожному мовцю: репліка висить стільки, скільки треба її прочитати
 	 * (1,8 с + 45 мс на знак, від 2,4 до 6,5 с). Якщо черга росте — поточна поступається раніше (після 1,6 с),
 	 * а найстаріші зайві відкидаються: бабли не відстають від того, що реально відбувається.
-	 * На паузі (і коли відкрите меню) бабли стоять.
+	 * Клієнта це не стосується: кожну його репліку показуємо повністю й по черзі, по 2,6 с —
+	 * рівно стільки чекає вікно рішення (talk на сторінці).
+	 * На телефоні одразу говорять не більше двох: три бабли там уже закривають людей. Решта чекає в черзі.
+	 * На паузі (і коли відкрите меню) бабли стоять. Під час тривоги й відновлення з журналу — мовчать.
 	 */
 	type Shown = Speech & { until: number; at: number };
 	let shown = $state<Partial<Record<Speaker, Shown>>>({});
 	const queue: Partial<Record<Speaker, Speech[]>> = {};
 	let lastSeq = 0;
+	let runId = '';
 	let now = $state(Date.now());
 	const dur = (t: string) => Math.min(6500, Math.max(2400, 1800 + t.length * 45));
-	const MIN_SHOWN = 1600;
+	const MIN_SHOWN = 1600, CLIENT_SHOWN = 2600;
 	let frozenAt = 0;
 
+	function silence() {
+		for (const k of Object.keys(queue) as Speaker[]) delete queue[k];
+		shown = {};
+	}
 	$effect(() => {
 		const sp = run?.speech ?? [];
-		if (!run) {
-			shown = {};
-			lastSeq = 0;
+		const id = run?.id ?? '';
+		const last = sp.at(-1)?.seq ?? 0;
+		if (id !== runId) {
+			// Бриф уже йшов (сторінку перезавантажили): минулі репліки не програємо наново, лише останню.
+			if (id) lastSeq = sp.length > 3 ? last - 1 : 0;
+			runId = id;
+			silence();
+		}
+		if (!run) return;
+		if (run.replaying) {
+			lastSeq = last;
+			silence();
 			return;
 		}
 		for (const s of sp) if (s.seq > lastSeq) (queue[s.who] ??= []).push(s);
-		lastSeq = Math.max(lastSeq, ...sp.map((s) => s.seq));
+		lastSeq = Math.max(lastSeq, last);
+	});
+	$effect(() => {
+		// усі виходять — розмови обриваються
+		if (alert) silence();
 	});
 
 	function advance(t: number) {
-		if (frozen || run?.paused) {
+		if (frozen || run?.paused || alert) {
 			frozenAt ||= t;
 			return;
 		}
@@ -54,11 +97,15 @@
 		}
 		let changed = false;
 		const next = { ...shown };
-		for (const who of new Set([...Object.keys(queue), ...Object.keys(shown)]) as Set<Speaker>) {
+		const order = [...new Set(['client', ...Object.keys(queue), ...Object.keys(shown)])] as Speaker[];
+		for (const who of order) {
 			const cur = next[who];
 			const q = queue[who];
-			if (q && q.length > 2) q.splice(0, q.length - 2);
-			if (cur && cur.until > t && !(q?.length && t - cur.at > MIN_SHOWN)) continue;
+			const client = who === 'client';
+			if (!client && q && q.length > 2) q.splice(0, q.length - 2);
+			if (cur && cur.until > t && !(q?.length && t - cur.at > (client ? CLIENT_SHOWN : MIN_SHOWN))) continue;
+			// місце на телефоні звільниться — репліка піде; клієнт не чекає нікого
+			if (q?.length && !cur && !client && fill && Object.keys(next).length >= 2) continue;
 			if (q?.length) {
 				const s = q.shift()!;
 				next[who] = { ...s, at: t, until: t + dur(s.text) };
@@ -132,7 +179,13 @@
 		client: { gender: run?.brief.client.gender ?? 'm', look: run?.brief.client.look ?? 'leather' },
 		away,
 		coffee,
-		clientMood: run?.verdicts.at(-1)?.mood
+		clientMood: run?.verdicts.at(-1)?.mood,
+		vibe,
+		cat: { petted },
+		upgrades,
+		alert,
+		blackout: event?.kind === 'blackout',
+		sick
 	});
 
 	$effect(() => {
@@ -274,54 +327,69 @@
 		gesture = 0;
 	}
 
-	const els: Partial<Record<Speaker, HTMLElement>> = {};
+	const els: Partial<Record<Speaker, HTMLElement>> = $state({});
+	const dots: Partial<Record<Speaker, HTMLElement>> = $state({});
+	/** Де бабл стоїть відносно голови мовця і де намальований зараз (доїжджає плавно). */
+	const spots: Partial<Record<Speaker, { dx: number; dy: number; l: number; t: number; seq: number }>> = {};
+	/** Кнопки поверх офісу (пауза, бриф, «твій хід»): бабли їх обходять. Міряємо зрідка. */
+	let buttons: Rect[] = [];
+	let buttonsAt = 0;
+	function measureButtons() {
+		const o = stage.getBoundingClientRect();
+		buttons = [...(stage.parentElement?.querySelectorAll(':scope > :not(.stage) button, :scope > button') ?? [])]
+			.map((e) => e.getBoundingClientRect())
+			.filter((r) => r.width && r.height)
+			.map((r) => ({ l: r.left - o.left, t: r.top - o.top, r: r.right - o.left, b: r.bottom - o.top }));
+	}
 
 	function place() {
 		now = Date.now();
 		advance(now);
-		if (office && bubbles) {
-			const w = stage.clientWidth;
-			// Бабли не налазять: ставимо зліва направо, і той, що перетинається з уже поставленим, піднімаємо вище.
-			const placed: { l: number; r: number; t: number; b: number }[] = [];
+		if (office && bubbles && live.length) {
+			if (now - buttonsAt > 700) {
+				buttonsAt = now;
+				measureButtons();
+			}
+			const crowd = office.people();
+			const people = crowd.map((p) => p.box);
+			const area = { l: 6, t: 6, r: stage.clientWidth - 6, b: stage.clientHeight - reserve - 6 };
+			const taken = [...buttons];
 			// спершу всі виміри, потім усі записи: інакше кожен бабл змушує браузер перераховувати розкладку посеред кадру
 			const items = live
-				.map((s) => ({ s, el: els[s.who], a: office!.anchor(s.who), bw: els[s.who]?.offsetWidth ?? 0, bh: els[s.who]?.offsetHeight ?? 0 }))
-				.sort((x, y) => (x.a?.y ?? 0) - (y.a?.y ?? 0));
-			const h = stage.clientHeight;
-			for (const { s, el, a, bw, bh } of items) {
+				.map((s) => ({ s, el: els[s.who], me: crowd.find((p) => p.who === s.who)?.box, bw: els[s.who]?.offsetWidth ?? 0, bh: els[s.who]?.offsetHeight ?? 0 }))
+				// клієнт ставиться першим, далі — хто вище
+				.sort((x, y) => (x.s.who === 'client' ? -1 : y.s.who === 'client' ? 1 : (x.me?.t ?? 1e6) - (y.me?.t ?? 1e6)));
+			for (const { s, el, me, bw, bh } of items) {
 				if (!el) continue;
-				// Джіпітенко говорить з «екрана» в нижньому лівому куті — там порожня підлога, бабли людей не перекриває.
-				if (s.who === 'gpt') {
-					el.style.opacity = a ? '1' : '0';
-					el.style.transform = `translate(8px, ${h - reserve - bh - 8}px)`;
-					continue;
-				}
-				if (!a) {
+				const dot = dots[s.who];
+				// Джіпітенко говорить з «екрана» в нижньому лівому куті: якщо там хтось стоїть — посунеться.
+				const gpt = s.who === 'gpt';
+				if (gpt ? !gptFor : !me) {
 					el.style.opacity = '0';
+					if (dot) dot.style.opacity = '0';
 					continue;
 				}
-				const left = Math.min(Math.max(a.x - bw / 2, 6), w - bw - 6);
-				// наближено мовець може бути нижче за видиме — бабл тоді біля нижнього краю, а не під шторкою
-				let top = Math.min(a.y - bh - 4, h - reserve - bh - 6);
-				for (let guard = 0; guard < 6; guard++) {
-					const hit = placed.find((p) => left < p.r + 4 && left + bw > p.l - 4 && top < p.b + 4 && top + bh > p.t - 4);
-					if (!hit) break;
-					top = hit.t - bh - 6;
-				}
-				// не вище за кнопки «Пауза» і «Бриф»; якщо вгорі вже тісно — під тим, з ким перетнулись
-				const minTop = fill ? 50 : 6;
-				if (top < minTop) {
-					top = minTop;
-					for (let guard = 0; guard < 6; guard++) {
-						const hit = placed.find((p) => left < p.r + 4 && left + bw > p.l - 4 && top < p.b + 4 && top + bh > p.t - 4);
-						if (!hit) break;
-						top = hit.b + 6;
-					}
-				}
-				placed.push({ l: left, r: left + bw, t: top, b: top + bh });
+				const who: Head = me ? { x: (me.l + me.r) / 2, top: me.t, bottom: me.b } : { x: area.l + bw / 2, top: area.b + 4, bottom: area.b + 8 };
+				const old = spots[s.who];
+				const prev: Spot | undefined = old && old.seq === s.seq ? { l: who.x + old.dx, t: who.top + old.dy } : undefined;
+				const at = placeBubble(bw, bh, who, people, taken, area, prev);
+				taken.push({ l: at.l, t: at.t, r: at.l + bw, b: at.t + bh });
+				// нова репліка стає одразу на місце; переїзд посеред репліки — плавний
+				const k = prev && !reduced ? 0.2 : 1;
+				const l = old && k < 1 ? old.l + (at.l - old.l) * k : at.l, t = old && k < 1 ? old.t + (at.t - old.t) * k : at.t;
+				spots[s.who] = { dx: at.l - who.x, dy: at.t - who.top, l, t, seq: s.seq };
 				el.style.opacity = '1';
-				el.style.transform = `translate(${left}px, ${top}px)`;
-				el.style.setProperty('--tail', `${Math.min(Math.max(a.x - left, 14), bw - 14)}px`);
+				el.style.transform = `translate(${Math.round(l)}px, ${Math.round(t)}px)`;
+				if (gpt) continue;
+				const tail = tailOf({ l, t }, bw, bh, who);
+				el.dataset.side = tail.side;
+				el.style.setProperty('--tail', `${tail.at}px`);
+				// далеко від голови — кілька крапок ведуть до того, хто говорить
+				const dx = tail.to.x - tail.from.x, dy = tail.to.y - tail.from.y;
+				if (dot) {
+					dot.style.opacity = Math.hypot(dx, dy) > 22 ? '1' : '0';
+					[...dot.children].forEach((c, i) => ((c as HTMLElement).style.transform = `translate(${Math.round(tail.from.x + dx * (0.28 + i * 0.26) - 3)}px, ${Math.round(tail.from.y + dy * (0.28 + i * 0.26) - 3)}px)`));
+				}
 			}
 		}
 		raf = requestAnimationFrame(place);
@@ -348,12 +416,12 @@
 		};
 	});
 
-	/** Клієнт «друкує» репліку на очах: по ~35 знаків на секунду. */
-	const typed = (s: Shown) => s.text.slice(0, Math.max(1, Math.floor((now - s.at) / 28)));
+	/** Клієнт «друкує» репліку на очах: по ~35 знаків на секунду, довгу — швидше, щоб лишився час дочитати. */
+	const typed = (s: Shown) => Math.max(1, Math.floor((now - s.at) / Math.min(28, 1300 / s.text.length)));
 	const who = (s: Speaker) => (s === 'gpt' ? 'Джіпітенко' : s === 'client' ? run?.brief.client.name ?? 'Клієнт' : ROLE_NAME[s]);
 </script>
 
-<div class="stage" bind:this={stage}>
+<div class="stage" class:fill bind:this={stage}>
 	<canvas
 		bind:this={canvas}
 		class:panning
@@ -375,17 +443,21 @@
 	></canvas>
 	{#if bubbles}
 		{#each live as s (s.who)}
+			{#if s.who !== 'gpt'}<div class="dots" class:client={s.who === 'client'} bind:this={dots[s.who]}><i></i><i></i><i></i></div>{/if}
 			<div class="bubble" class:gpt={s.who === 'gpt'} class:client={s.who === 'client'} class:sys={s.kind === 'system'} bind:this={els[s.who]}>
 				<span class="who">{who(s.who)}{s.who === 'gpt' && s.to ? ` → ${ROLE_NAME[s.to].toLowerCase()}` : ''}</span>
-				<span class="text">{s.who === 'gpt' && s.text.length > 170 ? `${s.text.slice(0, 168)}…` : s.who === 'client' ? typed(s) : s.text}</span>
+				<!-- ще не «надрукований» хвіст займає місце, але невидимий: бабл не росте й не стрибає -->
+				<span class="text">{#if s.who === 'client'}{s.text.slice(0, typed(s))}<span class="later">{s.text.slice(typed(s))}</span>{:else}{s.who === 'gpt' && s.text.length > 170 ? `${s.text.slice(0, 168)}…` : s.text}{/if}</span>
 			</div>
 		{/each}
 	{/if}
+	{#if alert}<p class="alert">Повітряна тривога. Команда в укритті.</p>{/if}
 </div>
 
 <style lang="scss">
 	.stage {
 		position: relative;
+		container-type: inline-size;
 		width: 100%;
 		height: 100%;
 		overflow: hidden;
@@ -434,6 +506,23 @@
 			border-bottom: 2px solid #3a2414;
 			transform: rotate(45deg);
 		}
+		&:global([data-side='t'])::after {
+			bottom: auto;
+			top: -6px;
+			transform: rotate(225deg);
+		}
+		&:global([data-side='l'])::after,
+		&:global([data-side='r'])::after {
+			bottom: auto;
+			top: calc(var(--tail, 50%) - 6px);
+			left: -6px;
+			transform: rotate(135deg);
+		}
+		&:global([data-side='r'])::after {
+			left: auto;
+			right: -6px;
+			transform: rotate(-45deg);
+		}
 		&.gpt {
 			max-width: min(300px, 46%);
 			border-color: #1f8f7a;
@@ -465,6 +554,58 @@
 			color: #6d5236;
 			font-style: italic;
 		}
+	}
+	/* великий екран: офіс більший — і репліки теж */
+	@container (min-width: 1200px) {
+		.bubble {
+			max-width: 290px;
+			font-size: 15px;
+		}
+	}
+	/* телефон: ширше й нижче — над головами мало місця */
+	.fill .bubble {
+		max-width: min(320px, 84%);
+		padding: 5px 9px 6px;
+		line-height: 1.32;
+	}
+	.later {
+		visibility: hidden;
+	}
+	.dots {
+		position: absolute;
+		inset: 0;
+		pointer-events: none;
+		opacity: 0;
+		i {
+			position: absolute;
+			left: 0;
+			top: 0;
+			width: 6px;
+			height: 6px;
+			background: var(--paper);
+			border: 1px solid #3a2414;
+		}
+		&.client i {
+			background: #fde6dc;
+			border-color: #a3392b;
+		}
+	}
+	.alert {
+		position: absolute;
+		left: 50%;
+		top: 14px;
+		transform: translateX(-50%);
+		width: max-content;
+		max-width: calc(100% - 24px);
+		padding: 7px 14px 8px;
+		background: rgba(16, 17, 21, 0.88);
+		color: var(--text);
+		font-size: 14px;
+		text-align: center;
+		pointer-events: none;
+	}
+	.fill .alert {
+		top: 54px;
 	}
 	.who {
 		display: block;

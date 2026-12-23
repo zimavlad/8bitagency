@@ -30,3 +30,19 @@ describe('клієнти', () => {
 		}
 	});
 });
+
+import { CAT, CAT_PALETTE } from './sprites';
+
+describe('кіт', () => {
+	it.each(Object.entries(CAT))('%s: рядки однакової ширини, кожна літера має колір, лапи внизу', (_pose, rows) => {
+		for (const r of rows) {
+			expect(r).toHaveLength(rows[0].length);
+			for (const ch of r) if (ch !== '.') expect(CAT_PALETTE[ch], `«${ch}»`).toBeTruthy();
+		}
+		expect(rows.at(-1)).toMatch(/[^.]/);
+	});
+	it('кадри ходи однакові за розміром — кіт не стрибає на кроці', () => {
+		for (const k of ['walk2', 'walk3', 'walk4', 'jump'] as const) expect([CAT[k].length, CAT[k][0].length]).toEqual([CAT.walk1.length, CAT.walk1[0].length]);
+		expect(CAT.sit2).toHaveLength(CAT.sit.length);
+	});
+});

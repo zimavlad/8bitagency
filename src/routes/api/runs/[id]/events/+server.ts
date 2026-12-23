@@ -1,44 +1,61 @@
-import { app } from '$lib/server/app';
+import { peek } from '$lib/server/app';
+
+/** Стільки вкладок на один бриф; відкрили ще — найстаріша закривається, щоб покинуті потоки не збирались без кінця. */
+const MAX_STREAMS = 6;
+const open = new Map<string, Set<() => void>>();
 
 /** Живий стан брифу (SSE). Після перепідключення клієнт одразу отримує повний стан. */
 export function GET({ params, request, locals }) {
-	const g = app(locals.pid);
-	const run = g.run(params.id);
-	if (!run) return new Response('not found', { status: 404 });
+	const g = peek(locals.pid);
+	const run = g?.run(params.id);
+	if (!g || !run) return new Response('not found', { status: 404 });
 	const enc = new TextEncoder();
-	let off = () => {};
-	let ping: ReturnType<typeof setInterval>;
+	const key = `${locals.pid}:${run.id}`;
+	const mine = open.get(key) ?? new Set();
+	open.set(key, mine);
+	let stop = () => {};
+	let flush = () => {};
 	const stream = new ReadableStream({
 		start(c) {
+			let stale = false;
+			let closed = false;
+			// Читач не встигає — не складаємо стани в чергу: коли звільниться, отримає останній.
 			const send = () => {
-				try {
-					c.enqueue(enc.encode(`data: ${JSON.stringify({ state: run.state })}\n\n`));
-				} catch {
-					off();
-				}
+				if (closed) return;
+				stale = (c.desiredSize ?? 0) <= 0;
+				if (!stale) c.enqueue(enc.encode(`data: ${JSON.stringify({ state: run.state })}\n\n`));
 			};
-			send();
-			off = g.subscribe(run.id, send);
-			ping = setInterval(() => {
-				try {
-					c.enqueue(enc.encode(': ping\n\n'));
-				} catch {
-					clearInterval(ping);
-				}
+			flush = () => {
+				if (stale) send();
+			};
+			const off = g.subscribe(run.id, send);
+			const ping = setInterval(() => {
+				if (!closed && (c.desiredSize ?? 0) > 0) c.enqueue(enc.encode(': ping\n\n'));
 			}, 20000);
-			request.signal.addEventListener('abort', () => {
+			stop = () => {
+				if (closed) return;
+				closed = true;
 				off();
 				clearInterval(ping);
+				mine.delete(stop);
+				if (!mine.size && open.get(key) === mine) open.delete(key);
 				try {
 					c.close();
 				} catch {
 					// уже закрито
 				}
-			});
+			};
+			mine.add(stop);
+			if (mine.size > MAX_STREAMS) [...mine][0]();
+			send();
+			if (request.signal.aborted) stop();
+			else request.signal.addEventListener('abort', stop);
+		},
+		pull() {
+			flush();
 		},
 		cancel() {
-			off();
-			clearInterval(ping);
+			stop();
 		}
 	});
 	return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' } });

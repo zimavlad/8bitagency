@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Live } from '$lib/live.svelte';
-	import { GRADE_NAME, PIZZA_COST, ROLE_NAME, ROLES, dailyCost, type Role } from '$lib/types';
+	import { GRADE_NAME, PIZZA_COST, REST, REST_SOFA, ROLE_NAME, ROLES, dailyCost, type Role } from '$lib/types';
 	import { PROFILE } from '$lib/team';
 	import Avatar from './Avatar.svelte';
 	import Bar from './Bar.svelte';
@@ -14,7 +14,11 @@
 	const run = $derived(live.run && live.run.phase !== 'done' && live.run.phase !== 'failed' ? live.run : null);
 	const role = $derived((ROLES as string[]).includes(what) ? (what as Role) : null);
 	const stats = $derived(role ? (run ? run.agents[role] : { burnout: g.burnout[role], morale: g.morale[role], hp: g.hp[role], doing: 'між брифами' }) : null);
-	const mood = $derived(live.run?.verdicts.at(-1)?.mood);
+	const mood = $derived(live.view?.verdicts.at(-1)?.mood);
+	const rest = $derived(g.upgrades?.includes('sofa') ? REST_SOFA : REST);
+	/** З кращою кавоваркою перша кава дня — без стресу. */
+	const easy = $derived(!!g.upgrades?.includes('coffee') && !(g.perks.day === g.day && g.perks.coffees));
+	const sick = $derived(!!role && !!g.sick?.includes(role));
 	const praised = $derived(!!role && g.perks.praised.includes(role));
 
 
@@ -37,7 +41,7 @@
 	{#if role && stats}
 		<header>
 			<Avatar who={role} size={40} />
-			<div><div class="nm">{ROLE_NAME[role]} <span class="grade">{GRADE_NAME[g.team[role].grade]}</span></div><div class="faint small">{g.team[role].sulk ? `${role === 'strategist' ? 'ображена' : 'ображений'}: працює абияк до вихідного` : stats.doing}</div></div>
+			<div><div class="nm">{ROLE_NAME[role]} <span class="grade">{GRADE_NAME[g.team[role].grade]}</span></div><div class="faint small">{sick ? 'на лікарняному' : g.team[role].sulk ? `${role === 'strategist' ? 'ображена' : 'ображений'} до вихідного` : stats.doing}</div></div>
 		</header>
 		<Bar label="Здоровʼя" value={stats.hp} kind="hp" />
 		<Bar label="Стрес" value={stats.burnout} kind="stress" />
@@ -58,7 +62,7 @@
 		<div class="acts"><button class="btn sm" onclick={() => onThoughts('client')}><Icon name="eye" size={14} />Що казав</button></div>
 	{:else if what === 'coffee'}
 		<div class="nm">Крапельна кавоварка</div>
-		<p class="small muted">Кава всім: мораль +1, але й стрес +1. Скільки завгодно — на свій ризик.</p>
+		<p class="small muted">{easy ? 'Кава всім: мораль +1. Перша сьогодні — без стресу.' : 'Кава всім: мораль +1, але й стрес +1.'}</p>
 		<div class="acts"><button class="btn sm primary" disabled={live.busy} onclick={() => perk('coffee')}><Icon name="coffee" size={14} />Зварити каву</button></div>
 	{:else if what === 'pizza'}
 		<div class="nm">Коробка з-під піци</div>
@@ -69,7 +73,7 @@
 		{#if g.activeRun && run}
 			<p class="small muted">Посеред брифу ніхто не піде додому. Спершу закінчи проєкт.</p>
 		{:else}
-			<p class="small muted">Вихідний: стрес −35, мораль +10, образи забуваються. День минає, оренда й зарплати −{dailyCost(g.reputation, g.team).toLocaleString('uk-UA')} ₴.</p>
+			<p class="small muted">Вихідний: стрес −{rest.stress}, мораль +{rest.morale}, здоровʼя +{rest.hp}, образи забуваються. День минає, оренда й зарплати −{dailyCost(g.reputation, g.team).toLocaleString('uk-UA')} ₴.</p>
 			<div class="acts"><button class="btn sm primary" disabled={live.busy || g.bankrupt} onclick={() => { onClose(); onRest(); }}><Icon name="door" size={14} />Відпустити всіх</button></div>
 		{/if}
 	{/if}

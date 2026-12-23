@@ -37,7 +37,8 @@ function save() {
 }
 
 export function spendLedger(provider: 'claude' | 'gemini', usd: number) {
-	if (!usd) return;
+	// Одне криве число назавжди зіпсувало б рахунок.
+	if (!Number.isFinite(usd) || usd <= 0) return;
 	ledger()[provider].spent += usd;
 	save();
 }

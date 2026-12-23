@@ -2,7 +2,9 @@
 	import { onDestroy, onMount, untrack } from 'svelte';
 	import { Live } from '$lib/live.svelte';
 	import type { Sky, Thing } from '$lib/scene/office';
-	import { DEADLINE_DAY, GRADE_NAME, ROLE_NAME, START_MONEY, tierOf, type Role } from '$lib/types';
+	import { vibeOf } from '$lib/picks';
+	import { sound } from '$lib/sound';
+	import { DEADLINE_DAY, GRADE_NAME, REST, REST_SOFA, ROLES, ROLE_NAME, START_MONEY, VIBE_NAME, tierOf, type Burnout, type Role } from '$lib/types';
 	import Decision from '$lib/components/Decision.svelte';
 	import Email from '$lib/components/Email.svelte';
 	import Modal from '$lib/components/Modal.svelte';
@@ -22,9 +24,16 @@
 	const live = new Live(untrack(() => data));
 	type Tab = 'inbox' | 'work' | 'team';
 	let tab = $state<Tab>(live.game?.activeRun ? 'work' : 'inbox');
+	let side = $state<HTMLElement>();
+	let content = $state<HTMLElement>();
+	// Нова вкладка — згори: інакше повідомлення над списком лишилось би за краєм. На десктопі гортається side, на телефоні content.
+	$effect(() => {
+		void tab;
+		side?.scrollTo(0, 0);
+		content?.scrollTo(0, 0);
+	});
 	let screen = $state<'title' | 'game'>('title');
 	let menu = $state(false);
-	let menuPaused = false;
 	/**
 	 * Час у грі: ігровий годинник із сервера (бриф просуває його кроками, нова гра й новий день — 9:00).
 	 * Небо в вікні плавно доганяє годинник. ?h= у адресі фіксує годину для перевірок, вихідний перемотує сам.
@@ -50,7 +59,7 @@
 	let wide = $state(true);
 	let away = $state(false);
 	let open = $state<Role | 'client' | null>(null);
-	let pop = $state<{ what: Role | 'client' | Thing; x: number; y: number } | null>(null);
+	let pop = $state<{ what: Role | 'client' | Exclude<Thing, 'cat'>; x: number; y: number } | null>(null);
 	let sceneEl = $state<HTMLDivElement>();
 	let minimized = $state(false);
 	let waiting = $state(false);
@@ -91,8 +100,15 @@
 	/** Гроші на API закінчуються: менше ніж на два брифи (Claude ≈ $0.3, Gemini ≈ $0.28 за бриф). */
 	const apiLow = $derived(g.ledger.claude.usd - g.ledger.claude.spent < 0.6 || g.ledger.gemini.usd - g.ledger.gemini.spent < 0.6);
 	const canContinue = $derived(!g.bankrupt && (!!g.activeRun || g.day > 1 || g.history.length > 0));
-	/** Скільки тримати вердикт, поки клієнт договорює репліки над головою. */
-	const talk = $derived((run?.verdicts.at(-1)?.lines.length ?? 0) * 2600 + 500);
+	/** Якою клієнт побачить команду: під час брифу — живі числа людей, між брифами — зі стану гри. */
+	const vibe = $derived.by(() => {
+		if (!active || !run) return vibeOf(g.morale, g.burnout);
+		const of = (k: 'morale' | 'burnout') => Object.fromEntries(ROLES.map((r) => [r, run.agents[r][k]])) as unknown as Burnout;
+		return vibeOf(of('morale'), of('burnout'));
+	});
+	const VIBE_ICON = { fresh: 'smile', normal: 'meh', tired: 'zzz' } as const;
+	/** Скільки лишилось до перевірки інвестора; пройшли або програли — плашки нема. */
+	const daysLeft = $derived(!g.investorOk && !g.over ? DEADLINE_DAY - g.day : 0);
 
 	/** Перемотати ігровий час на годину h (для анімації вихідного). */
 	function setHour(h: number | null) {
@@ -120,6 +136,7 @@
 	/** Вихідний: усі виходять у двері, за вікном вечір і ніч, повертаються зранку — інше світло. */
 	async function dayOff() {
 		away = true;
+		sound.play('door');
 		live.say('Команда пішла на вихідний');
 		// від найдальшого столу до порога й за двері ~3,7 с: ніч настає, коли останній уже вийшов
 		await new Promise((r) => setTimeout(r, 3800));
@@ -132,30 +149,65 @@
 		shown = 9;
 		await new Promise((r) => setTimeout(r, 300));
 		away = false;
-		if (ok) live.say('Ранок. Повернулись відпочилими: стрес −35, мораль +10');
+		const r = g.upgrades?.includes('sofa') ? REST_SOFA : REST;
+		if (ok) live.say(`Ранок. Стрес −${r.stress}, мораль +${r.morale}, здоровʼя +${r.hp}`);
 	}
+
+	const onCalm = (on: boolean) => void live.gameAction({ action: 'calm', on });
 
 	function onBrew() {
 		brewedAt = Date.now();
+		sound.play('coffee');
 	}
+
+	/** Клік по офісу: кота просто гладимо, решта відкриває поп-ап біля місця кліку. */
+	async function onPick(what: Role | 'client' | Thing, x: number, y: number) {
+		if (what !== 'cat') pop = { what, x, y };
+		else if (live.busy) return;
+		else if (await live.gameAction({ action: 'perk', kind: 'cat' })) sound.play('meow');
+		else if (live.error) {
+			live.say(live.error);
+			live.error = null;
+		}
+	}
+
+	/* Звуки — зі зміни стану, а не з кнопок: так вони збігаються з тим, що видно. */
+	const alert = $derived(run?.event?.kind === 'alert');
+	const playing = $derived(screen === 'game' && !menu);
+	$effect(() => {
+		sound.typing(playing && active && !run!.paused && !run!.replaying && !alert && ROLES.some((r) => run!.agents[r].status === 'thinking'));
+	});
+	$effect(() => {
+		sound.hush(menu || !!run?.paused || alert);
+	});
+	let was: { id: string; client: boolean; done: boolean } | null = null;
+	$effect(() => {
+		const cur = run ? { id: run.id, client: run.clientInOffice, done: run.phase === 'done' } : null;
+		const prev = was;
+		const paid = run?.result?.paid ?? 0;
+		const quiet = !!run?.replaying;
+		was = quiet ? null : cur;
+		if (!prev || !cur || quiet || prev.id !== cur.id) return;
+		if (cur.client !== prev.client) sound.play('door');
+		if (cur.client && !prev.client) sound.play('client');
+		if (cur.done && !prev.done && paid > 0) sound.play('cash');
+	});
 
 	function openMenu() {
 		menu = true;
-		if (active && !run!.paused) {
-			menuPaused = true;
-			live.act({ action: 'pause', on: true });
-		}
+		if (active) live.pause(true);
 	}
 	function closeMenu() {
+		sound.unlock();
 		menu = false;
 		screen = 'game';
-		if (menuPaused && run?.paused) live.act({ action: 'pause', on: false });
-		menuPaused = false;
+		// Хоч би як закрили меню (і навіть якщо пауза лишилась із минулого разу) — бриф іде далі.
+		live.pause(false);
 	}
 	async function newGame() {
+		sound.unlock();
 		await live.gameAction({ action: 'reset' });
 		menu = false;
-		menuPaused = false;
 		screen = 'game';
 		tab = 'inbox';
 		override = null;
@@ -164,9 +216,16 @@
 		mail = 'investor';
 	}
 
+	/** Лист інвестора прочитано — далі мануал. */
+	function closeMail() {
+		mail = null;
+		tour = true;
+	}
+
 	function onKey(e: KeyboardEvent) {
-		if (e.key !== 'Escape' || screen === 'title' || mail || tour) return;
-		if (pop) pop = null;
+		if (e.key !== 'Escape' || screen === 'title' || tour) return;
+		if (mail && !menu) closeMail();
+		else if (pop) pop = null;
 		else if (briefOpen) briefOpen = false;
 		else if (open) open = null;
 		else if (menu) closeMenu();
@@ -211,6 +270,7 @@
 	onDestroy(() => {
 		clearInterval(clock);
 		live.close();
+		sound.dispose();
 	});
 
 	const tabs: { id: Tab; label: string; icon: 'inbox' | 'work' | 'team' }[] = [
@@ -224,9 +284,9 @@
 <svelte:head><title>8bitagency — гра про агенцію</title></svelte:head>
 
 {#if screen === 'title'}
-	<Menu mode="title" {canContinue} onContinue={closeMenu} onNew={newGame} onTitle={() => {}} onTour={canContinue ? () => { closeMenu(); tour = true; } : undefined} />
+	<Menu mode="title" calm={!!g.calm} {onCalm} {canContinue} onContinue={closeMenu} onNew={newGame} onTitle={() => {}} onTour={canContinue ? () => { closeMenu(); tour = true; } : undefined} />
 {:else if menu}
-	<Menu mode="pause" canContinue onContinue={closeMenu} onNew={newGame} onTitle={() => { menu = false; screen = 'title'; }} onTour={() => { closeMenu(); tour = true; }} />
+	<Menu mode="pause" calm={!!g.calm} {onCalm} canContinue onContinue={closeMenu} onNew={newGame} onTitle={() => { menu = false; screen = 'title'; }} onTour={() => { closeMenu(); tour = true; }} />
 {/if}
 
 <div class="app">
@@ -235,6 +295,9 @@
 		{#if live.demo}<span class="demo" title="Без ключа Claude відповідає підставна модель">демо</span>{/if}
 		<div class="hud">
 			<span class="kpi" title="День і час у грі"><span class="faint dw">день</span> <span class="num">{g.day}</span> <span class="num faint">{hhmm}</span></span>
+			<span class="kpi vibe px {vibe}"><Icon name={VIBE_ICON[vibe]} size={16} />{VIBE_NAME[vibe]}</span>
+			{#if daysLeft > 0}<span class="kpi goal"><span class="faint gw">Інвестор</span><span class="gi"><Icon name="target" size={14} /></span> <span class="num">&gt; {START_MONEY.toLocaleString('uk-UA')} ₴ · {daysLeft === 1 ? 'завтра' : `ще ${daysLeft} дн.`}</span></span>{/if}
+			<i class="br" aria-hidden="true"></i>
 			<span class="kpi" title="Гроші" data-tour="money"><Icon name="coin" size={16} /><Num value={g.money} width={6} suffix=" ₴" /></span>
 			<span class="kpi" title="Репутація; рівень агенції"><Icon name="star" size={16} /><Num value={g.reputation} width={3} /><span class="faint lvl">рів. {tierOf(g.reputation)}</span></span>
 			<span class="kpi bal" class:low={apiLow} title={apiLow ? 'Поповнити рахунок API' : 'Орієнтовний залишок на рахунках API'}><span class="faint">Claude</span> <span class="num">${Math.max(0, g.ledger.claude.usd - g.ledger.claude.spent).toFixed(2)}</span> <span class="faint">Gemini</span> <span class="num">${Math.max(0, g.ledger.gemini.usd - g.ledger.gemini.spent).toFixed(2)}</span></span>
@@ -244,23 +307,28 @@
 
 	<main class="main" style:--top-real="{topH}px">
 		<div class="scene" bind:this={sceneEl} data-tour="scene" style:--reserve="{wide ? 0 : sheetH + 12}px">
-			<Scene run={live.run} {hour} {sky} {away} {coffee} reserve={wide ? 0 : sheetH + 12} fill={!wide} frozen={menu || screen === 'title' || !!mail || tour} onPick={(what, x, y) => (pop = { what, x, y })} onCamera={() => (pop = null)} />
+			<Scene run={live.run} {hour} {sky} {away} {coffee} bubbles={!run?.replaying} reserve={wide ? 0 : sheetH + 12} fill={!wide} frozen={menu || screen === 'title' || !!mail || tour} {vibe} upgrades={g.upgrades ?? []} event={run?.event ?? null} sick={g.sick ?? []} petted={g.perks.day === g.day && !!g.perks.cat} {onPick} onCamera={() => (pop = null)} />
 			<div class="tools" data-tour="scene-tools">
-				<button class="btn sm" onclick={openMenu} title="Пауза й меню (Esc)"><Icon name="pause" size={14} />Пауза</button>
+				{#if run?.paused && !menu}
+						<button class="btn sm primary" onclick={() => live.pause(false)}><Icon name="play" size={14} />Продовжити</button>
+					{:else}
+						<button class="btn sm" onclick={openMenu} title="Пауза й меню (Esc)"><Icon name="pause" size={14} />Пауза</button>
+					{/if}
 				{#if run}<button class="btn sm" onclick={() => (briefOpen = true)}><Icon name="inbox" size={14} />Бриф</button>{/if}
 			</div>
 			{#if run?.paused && !menu}<div class="paused px">Пауза</div>{/if}
+			{#if run?.event?.kind === 'blackout' && !run.replaying}<div class="event paper px">{run.event.generator ? 'Світла нема. Генератор працює.' : 'Світла нема. Працюємо повільніше.'}</div>{/if}
 			{#if live.toast}<div class="toast px rise">{live.toast}</div>{/if}
 			{#if waiting && minimized}<button class="btn human yourturn" onclick={() => (minimized = false)}><Icon name="play" size={16} />Твій хід</button>{/if}
 			{#if pop && sceneEl}
 				<Popover {live} what={pop.what} x={pop.x} y={pop.y} w={sceneEl.clientWidth} h={sceneEl.clientHeight - (wide ? 0 : sheetH + 12)} onClose={() => (pop = null)} onThoughts={(w) => { pop = null; open = w; }} onRest={dayOff} {onBrew} />
 			{/if}
 		</div>
-		<aside class="side" class:min={sheet === 'min'} class:max={sheet === 'max'} bind:clientHeight={sheetH}>
+		<aside class="side" bind:this={side} class:min={sheet === 'min'} class:max={sheet === 'max'} bind:clientHeight={sheetH}>
 			{#if !wide}
 				<button class="grab" onpointerdown={grabDown} onpointerup={grabUp} aria-label={sheet === 'min' ? 'Розгорнути' : 'Згорнути, подивитись офіс'}>
 					<i class="handle"></i>
-					<span class="status">{live.run && live.run.phase !== 'done' ? live.run.status : sheet === 'min' ? tabs.find((t) => t.id === tab)?.label : 'Офіс можна тягнути пальцем'}</span>
+					<span class="status">{live.view && live.view.phase !== 'done' ? live.view.status : sheet === 'min' ? tabs.find((t) => t.id === tab)?.label : 'Офіс можна тягнути пальцем'}</span>
 					<Icon name={sheet === 'min' ? 'up' : 'down'} size={14} />
 				</button>
 			{/if}
@@ -271,7 +339,7 @@
 					{/each}
 				</nav>
 			{/if}
-			<div class="content">
+			<div class="content" bind:this={content}>
 
 				{#if tab === 'inbox'}
 					<Inbox {live} />
@@ -292,9 +360,9 @@
 	</main>
 
 	{#if live.run && screen === 'game'}
-		<Decision {live} {talk} bind:minimized bind:waiting onDone={() => { live.run = null; tab = 'inbox'; }} />
+		<Decision {live} bind:minimized bind:waiting onStamp={() => sound.play('stamp')} onDone={() => { live.run = null; tab = 'inbox'; }} />
 	{/if}
-	{#if open}<Thoughts who={open} run={live.run} onClose={() => (open = null)} />{/if}
+	{#if open}<Thoughts who={open} run={live.view} onClose={() => (open = null)} />{/if}
 
 	{#if briefOpen && live.run}
 		<Modal title={live.run.brief.custom ? 'Твій бриф' : `Бриф: ${live.run.brief.client.name}`} onClose={() => (briefOpen = false)}>
@@ -319,7 +387,7 @@
 				'У тебе тиждень. Якщо за сім днів агенція не вийде в плюс — побачимось у суді. Без образ, це бізнес.',
 				'Брифи бери будь-які, хоч від шаурми. Команду не спали — вони мені ще потрібні живими. Удачі!'
 			]} ps="Останній раз виручаю. Справді останній.">
-				<button class="btn primary" onclick={() => { mail = null; tour = true; }}><Icon name="x" size={14} />Закрити</button>
+				<button class="btn primary" onclick={closeMail}><Icon name="x" size={14} />Закрити</button>
 			</Email>
 		{:else if g.ask && !live.run?.phase?.startsWith('client')}
 			{@const r = g.ask}
@@ -408,6 +476,18 @@
 		text-overflow: ellipsis;
 		z-index: 4;
 	}
+	.event {
+		position: absolute;
+		left: 50%;
+		top: 56px;
+		transform: translateX(-50%);
+		width: max-content;
+		max-width: calc(100% - 24px);
+		padding: 4px 12px 6px;
+		font-size: 15px;
+		text-align: center;
+		z-index: 4;
+	}
 	.tools {
 		position: absolute;
 		left: 10px;
@@ -447,6 +527,25 @@
 		align-items: center;
 		gap: 5px;
 		color: var(--text-2);
+		white-space: nowrap;
+	}
+	/* перенос рядка в шапці: лише на вузьких екранах */
+	.br,
+	.gi {
+		display: none;
+	}
+	.vibe {
+		padding: 1px 8px 2px 6px;
+		border: 2px solid var(--line);
+		font-size: 14px;
+		&.fresh {
+			color: var(--accent);
+			border-color: var(--accent);
+		}
+		&.tired {
+			color: var(--stress);
+			border-color: var(--stress);
+		}
 	}
 	.main {
 		flex: 1;
@@ -504,6 +603,7 @@
 		z-index: 6;
 		height: 42dvh;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto 1fr;
 		background: color-mix(in srgb, var(--bg) 96%, transparent);
 		border: 3px solid transparent;
@@ -560,6 +660,8 @@
 	}
 	.content {
 		display: grid;
+		/* довгий рядок у картці не розсуває шторку ширше за екран */
+		grid-template-columns: minmax(0, 1fr);
 		gap: 12px;
 	}
 	.tabs-bottom {
@@ -623,14 +725,47 @@
 		font-size: 14px;
 	}
 
+	@media (max-width: 1060px) {
+		.hud {
+			flex: 1;
+			flex-wrap: wrap;
+			justify-content: flex-end;
+			gap: 0 12px;
+			line-height: 1.45;
+		}
+		.br {
+			display: block;
+			flex-basis: 100%;
+			order: 1;
+		}
+		.vibe,
+		.goal {
+			order: 2;
+		}
+		.vibe {
+			padding: 0 6px 1px 4px;
+			font-size: 13px;
+			line-height: 1.3;
+		}
+	}
 	@media (max-width: 420px) {
+		.gw {
+			display: none;
+		}
+		.gi {
+			display: inline-flex;
+		}
 		.top {
 			gap: 8px;
 			padding-left: 12px;
 			padding-right: 12px;
 		}
 		.hud {
-			gap: 8px;
+			gap: 0 6px;
+			font-size: 12px;
+		}
+		.vibe {
+			font-size: 12px;
 		}
 		.dw {
 			display: none;

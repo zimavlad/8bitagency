@@ -280,11 +280,12 @@ export const PALETTE: Record<SpriteId, Record<string, string>> = {
 };
 
 /** Мала піксельна іконка над головою (емоція) 7×7. */
-export const EMOTE: Record<'think' | 'gpt' | 'tired' | 'angry' | 'idea' | 'heart' | 'note' | 'zzz' | 'laugh', string[]> = {
+export const EMOTE: Record<'think' | 'gpt' | 'tired' | 'angry' | 'idea' | 'heart' | 'note' | 'zzz' | 'laugh' | 'bang', string[]> = {
 	heart: ['.......', '.xx.xx.', 'xxxxxxx', 'xxxxxxx', '.xxxxx.', '..xxx..', '...x...'],
 	note: ['...xxxx', '...x..x', '...x..x', '...x..x', '.xxx.xx', 'xxxx.xx', '.xx....'],
 	zzz: ['...xxxx', '.....x.', '....x..', 'xxxxxxx', '..x....', '.x.....', 'xxx....'],
 	laugh: ['x.x.x.x', '.......', '.xxxxx.', '.x...x.', '..xxx..', '.......', '.......'],
+	bang: ['...x...', '..xxx..', '..xxx..', '..xxx..', '...x...', '.......', '...x...'],
 	think: ['..xxx..', '.x...x.', '....x..', '...x...', '...x...', '.......', '...x...'],
 	gpt: ['.xxxxx.', 'x.....x', 'x.x.x.x', 'x.....x', '.xxxxx.', '..x.x..', '.xx.xx.'],
 	tired: ['.......', 'xx.....', '.x.....', 'x..xx..', 'xx..x..', '...x...', '...xx..'],
@@ -292,18 +293,101 @@ export const EMOTE: Record<'think' | 'gpt' | 'tired' | 'angry' | 'idea' | 'heart
 	idea: ['..xxx..', '.x...x.', '.x...x.', '..x.x..', '..xxx..', '..xxx..', '...x...']
 };
 
-/** Кіт, що спить клубочком, 14×9 (дихає — зсув на піксель). */
-export const CAT = [
-	'..o.o.........',
-	'.ooooo........',
-	'oOOOOOo.oooo..',
-	'oOeOeOooOOOOo.',
-	'oOOnOOOOOOOOOo',
-	'.oOOOOOOOOOOOo',
-	'.oOOtOOOOOOOtoo',
-	'..oooooooooooo.',
-	'...............'
-].map((r) => r.padEnd(15, '.').slice(0, 15));
+/**
+ * Офісний кіт: сірий смугастий з білою манишкою — на рудій підлозі читається краще за рудого.
+ * Силует тримають трикутні вуха, хвіст і біла мордочка; обводку, як і людям, домальовує код.
+ * Дивиться праворуч; ліворуч — віддзеркалюємо. Нижній рядок — лапи на підлозі.
+ */
+export type CatPose = 'sit' | 'sit2' | 'blink' | 'lick' | 'walk1' | 'walk2' | 'walk3' | 'walk4' | 'sleep' | 'sleep2' | 'jump';
+
+export const CAT_PALETTE: Record<string, string> = {
+	outline: '#1f2230',
+	G: '#8d97a8', g: '#5d6679', L: '#b4bdcb',
+	W: '#ffffff', w: '#d3d9e4',
+	P: '#f2a0ac', N: '#e2707e',
+	E: '#c9e04a', e: '#1f2230', c: '#3a4152'
+};
+
+const CAT_HEAD = [
+	'.G.......G.',
+	'.GG.....GG.',
+	'GGPGLLLGPGG',
+	'GLGgLgLgGLG',
+	'GGGGgGgGGGG',
+	'GEeGGGGGeEG',
+	'GEeGWNWGeEG',
+	'GGGWWWWWGGG',
+	'.gGGWWWGGg.'
+];
+const CAT_HEAD_SHUT = CAT_HEAD.map((r, i) => (i === 5 ? 'GeGGGGGGGeG' : i === 6 ? 'GGeeWNWeeGG' : r));
+
+/** Тулуб сидячи: манишка, передні лапи разом, хвіст огинає праворуч. */
+const CAT_SIT = [
+	'..GGWWWGG......',
+	'..GGWWWGGG.....',
+	'.GgGWWWGgGG....',
+	'.GGGWWWGGGG..g.',
+	'.GgGWwWGgGGG.GG',
+	'.GGGWwWGGGGG.GG',
+	'..GWWwWWGGGGGGg',
+	'..GWWwWWGGGGGg.'
+];
+/** Вмивається: права лапа біля мордочки. */
+const CAT_LICK = CAT_SIT.map((r, i) => (i === 0 ? '..GGWWWWWG.....' : i === 1 ? '..GGWWWWWG.....' : i === 2 ? '.GgGWWWGGGG....' : i > 5 ? r.replace('WWwWW', 'WWwGG') : r));
+const CAT_SIT_2 = CAT_SIT.map((r, i) => (i === 2 ? '.GgGWWWGgGG..g.' : i === 3 ? '.GGGWWWGGGG.GG.' : i === 4 ? '.GgGWwWGgGG.GG.' : i === 5 ? '.GGGWwWGGGGGGg.' : r));
+const wide = (head: string[]) => head.map((r) => r.padEnd(15, '.'));
+
+const WALK_TOP = [
+	'.gg............G...G.',
+	'GG.............GG.GG.',
+	'GG............GPGLGPG',
+	'.G............LgLgLgL',
+	'.GG...........GGGGGGG',
+	'..GG.LLLLLLLL.GEeGGeE',
+	'..GGGGgGGgGGgGGEeGNeE',
+	'...GGGgGGgGGgGGGWWWWG',
+	'...GGGgGGgGGgGGGGWWG.',
+	'...GGGGGGGGGGGGWWGG..',
+	'...GGGGWWWWWGGGWW....'
+];
+
+export const CAT: Record<CatPose, string[]> = {
+	sit: [...wide(CAT_HEAD), ...CAT_SIT],
+	sit2: [...wide(CAT_HEAD), ...CAT_SIT_2],
+	blink: [...wide(CAT_HEAD_SHUT), ...CAT_SIT],
+	lick: [...wide(CAT_HEAD_SHUT.map((r, i) => (i === 7 ? 'GGGWWNWWWGG' : i === 8 ? '.gGGWWWWWg.' : r))), ...CAT_LICK],
+	walk1: [...WALK_TOP, '..GGG..GG...GG..GG...', '..GG....GG.GG....GG..', '..WW....WW.WW....WW..'],
+	walk2: [...WALK_TOP, '...GG.GG....GG.GG....', '...GG.GG....GG.GG....', '...WW.WW....WW.WW....'],
+	walk3: [...WALK_TOP, '...GGGG......GGG.....', '....GGG......GGG.....', '....WWW......WWW.....'],
+	walk4: [...WALK_TOP, '...GG.GG....GG.GG....', '...GG.GG....GG.GG....', '...WW.WW....WW.WW....'],
+	sleep: [
+		'.....LLLLLL.........',
+		'...LLgGGgGGL..G...G.',
+		'..GGgGGgGGgGG.GG.GG.',
+		'.GGgGGgGGgGGGGPGLGPG',
+		'.GGgGGGGGgGGGGgLgLgG',
+		'GGGGGGGGGGGGGGGGGGGG',
+		'GGGGGGGGGGGGGeGGeGGe',
+		'gGGGGggggGGGGGeeWNee',
+		'gGGggGLLLggGGWWWWWG.',
+		'.gggGLLLLLLggWWWWG..',
+		'...gggggggggg.......'
+	],
+	sleep2: [
+		'....................',
+		'....LLLLLLLL..G...G.',
+		'..GGgGGgGGgGG.GG.GG.',
+		'.GGgGGgGGgGGGGPGLGPG',
+		'GGGgGGGGGgGGGGgLgLgG',
+		'GGGGGGGGGGGGGGGGGGGG',
+		'GGGGGGGGGGGGGeGGeGGe',
+		'gGGGGggggGGGGGeeWNee',
+		'gGGggGLLLggGGWWWWWG.',
+		'.gggGLLLLLLggWWWWG..',
+		'...gggggggggg.......'
+	],
+	jump: [...WALK_TOP, '..GGG........GGGG....', '.GGG...........GGGG..', '.WW..............WW..']
+};
 
 /* ─────────── клієнти: стать і стиль з брифу ─────────── */
 

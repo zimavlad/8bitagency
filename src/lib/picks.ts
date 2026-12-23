@@ -1,16 +1,62 @@
+import { ROLES, VIBE_BURNOUT_EDGE, VIBE_FRESH_MIN, VIBE_TIRED_BELOW, type Burnout, type Vibe } from './types';
+
 /**
- * Вибір правок клієнта: гравець відмічає, що команда візьме в роботу.
- * Щоб клієнт подобрішав, треба взяти щонайменше половину (не менше трьох, якщо стільки є)
- * і хоча б одну «кринжову» — ту, що вбиває ідею. Котра з них кринжова, знає лише гра.
+ * «Відстояти»: скільки правок клієнта обовʼязкові, вирішує те, якою він бачить команду.
+ * Бадьорій поступається, сонній — ні. Робота команди від цього не міняється, міняється лише він.
+ * Одне джерело для сервера й вікна з галочками: і настрій наживо, і рішення рахує цей файл.
  */
-export function needOf(n: number): number {
-	return Math.min(n, Math.max(3, Math.ceil(n / 2)));
+
+const avg = (b: Burnout) => ROLES.reduce((n, r) => n + b[r], 0) / ROLES.length;
+
+/** Мораль і спокій порівну: кава (+1 мораль, +1 стрес) енергії не додає, скільки її не пий. */
+export function energyOf(morale: Burnout, burnout: Burnout): number {
+	return Math.round(0.5 * avg(morale) + 0.5 * (100 - avg(burnout)));
 }
 
-export function pickMood(base: number, n: number, picks: number[], cringe: number[] = []): { mood: number; ok: boolean } {
-	const k = new Set(picks.filter((i) => i >= 0 && i < n)).size;
-	const hit = picks.some((i) => cringe.includes(i));
-	const ok = k >= needOf(n) && (hit || !cringe.length);
+export function vibeOf(morale: Burnout, burnout: Burnout): Vibe {
+	const energy = energyOf(morale, burnout);
+	if (energy < VIBE_TIRED_BELOW || ROLES.some((r) => burnout[r] >= VIBE_BURNOUT_EDGE)) return 'tired';
+	return energy >= VIBE_FRESH_MIN ? 'fresh' : 'normal';
+}
+
+/**
+ * Скільки з n правок обовʼязкові. Бадьорі можуть не брати жодної «кринжової» — ідею завжди можна вберегти,
+ * тож коли крім кринжової нічого нема, обовʼязкових нуль.
+ */
+export function needOf(n: number, vibe: Vibe = 'normal', cringeCount = 0): number {
+	if (vibe === 'fresh') return Math.min(Math.ceil(n / 3), Math.max(0, n - cringeCount));
+	if (vibe === 'tired') return n <= 3 ? n : n - 1;
+	return Math.min(n, Math.max(2, Math.ceil(n / 2)));
+}
+
+/** Чи мусить серед узятих бути хоч одна «кринжова» — та, що бʼє по ідеї. Котра саме, знає лише гра. */
+export function needsCringe(vibe: Vibe, cringeCount: number): boolean {
+	return vibe !== 'fresh' && cringeCount > 0;
+}
+
+/** Рівень 3, двоє вирішують: чия кожна вимога і яка пара суперечить одна одній (узяти можна лише одну). */
+export interface PickRule {
+	vibe?: Vibe;
+	by?: (0 | 1)[];
+	clash?: [number, number];
+}
+
+/** Скільки обовʼязкових у цьому колі: пара, що суперечить, — одне місце, а з двох, хто вирішує, кожен має щось отримати. */
+export function needFor(n: number, cringeCount: number, rule: PickRule = {}): number {
+	const need = needOf(rule.clash ? n - 1 : n, rule.vibe ?? 'normal', cringeCount);
+	return rule.by && need ? Math.max(need, new Set(rule.by).size) : need;
+}
+
+export function pickMood(base: number, n: number, picks: number[], cringe: number[] = [], rule: PickRule = {}): { mood: number; ok: boolean; k: number; need: number; needCringe: boolean } {
+	const vibe = rule.vibe ?? 'normal';
+	const got = new Set(picks.filter((i) => Number.isInteger(i) && i >= 0 && i < n));
+	const k = got.size;
+	const hit = cringe.some((i) => got.has(i));
+	const need = needFor(n, cringe.length, rule);
+	const needCringe = needsCringe(vibe, cringe.length);
+	const both = !!rule.clash && rule.clash.every((i) => got.has(i));
+	const heard = !rule.by || !need || ([0, 1] as const).every((who) => !rule.by!.includes(who) || [...got].some((i) => rule.by![i] === who));
+	const ok = k >= need && (!needCringe || hit) && !both && heard;
 	const raw = base + k * 6 + (hit ? 10 : 0);
-	return { mood: Math.round(ok ? Math.min(95, Math.max(65, raw)) : Math.max(5, Math.min(55, raw))), ok };
+	return { mood: Math.round(ok ? Math.min(95, Math.max(65, raw)) : Math.max(5, Math.min(55, raw))), ok, k, need, needCringe };
 }

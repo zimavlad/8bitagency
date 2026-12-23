@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import type { Rect } from './office';
+import { placeBubble, tailOf, type Head } from './bubbles';
+
+const hit = (a: Rect, b: Rect) => a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t;
+const box = (s: { l: number; t: number }, w: number, h: number): Rect => ({ l: s.l, t: s.t, r: s.l + w, b: s.t + h });
+/** Четверо довкола столу; k — масштаб арту (комп ×3, телефон ×1,5). */
+const crowd = (k: number, dx: number, dy: number) =>
+	([[118, 170], [198, 178], [240, 213], [146, 210]] as const).map(([x, y]) => ({ l: (x - 9) * k + dx, r: (x + 9) * k + dx, t: (y - 34) * k + dy, b: (y + 2) * k + dy }));
+const headOf = (r: Rect): Head => ({ x: (r.l + r.r) / 2, top: r.t, bottom: r.b });
+
+describe('бабли', () => {
+	it('сам у кімнаті — рівно над головою', () => {
+		const who = { l: 380, r: 420, t: 400, b: 500 };
+		const s = placeBubble(200, 60, headOf(who), [who], [], { l: 6, t: 6, r: 900, b: 700 });
+		expect(s).toEqual({ l: 300, t: 334 });
+		expect(tailOf(s, 200, 60, headOf(who)).side).toBe('b');
+	});
+
+	for (const [name, k, dx, dy, area, w, h] of [
+		['компʼютер', 3, -30, -5, { l: 6, t: 6, r: 980, b: 800 }, 230, 96],
+		['телефон', 1.5, -73, -10, { l: 6, t: 6, r: 384, b: 380 }, 310, 58]
+	] as [string, number, number, number, Rect, number, number][])
+		it(`${name}: четверо біля столу — двоє говорять, жодного обличчя не закрито`, () => {
+			const people = crowd(k, dx, dy);
+			for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) {
+				if (a === b) continue;
+				const tools = { l: 10, t: 10, r: 180, b: 42 };
+				const one = box(placeBubble(w, h, headOf(people[a]), people, [tools], area), w, h);
+				const two = box(placeBubble(w, h, headOf(people[b]), people, [tools, one], area), w, h);
+				for (const p of people) { expect(hit(one, p)).toBe(false); expect(hit(two, p)).toBe(false); }
+				expect(hit(one, two)).toBe(false);
+				expect(hit(one, tools) || hit(two, tools)).toBe(false);
+				for (const q of [one, two]) { expect(q.l).toBeGreaterThanOrEqual(area.l); expect(q.r).toBeLessThanOrEqual(area.r); expect(q.b).toBeLessThanOrEqual(area.b); }
+			}
+		});
+
+	it('не стрибає, поки старе місце майже таке ж добре, і переїжджає, коли на нього хтось став', () => {
+		const who = { l: 380, r: 420, t: 400, b: 500 }, area = { l: 6, t: 6, r: 900, b: 700 };
+		const prev = { l: 280, t: 325 };
+		expect(placeBubble(200, 60, headOf(who), [who], [], area, prev)).toEqual(prev);
+		const other = { l: 300, r: 340, t: 340, b: 440 };
+		const s = placeBubble(200, 60, headOf(who), [who, other], [], area, prev);
+		expect(hit(box(s, 200, 60), other)).toBe(false);
+	});
+
+	it('бабл більший за місце — лишається в межах зверху зліва, без зациклення', () => {
+		expect(placeBubble(500, 400, { x: 100, top: 100, bottom: 150 }, [], [], { l: 6, t: 6, r: 300, b: 200 })).toEqual({ l: 6, t: 6 });
+	});
+});

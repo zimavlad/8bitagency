@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { HistoryEntry } from '$lib/types';
+	import { saveCase } from '$lib/board-image';
 	import CaseBoard from './CaseBoard.svelte';
+	import Icon from './Icon.svelte';
 	import Modal from './Modal.svelte';
 	import PixelLogo from './PixelLogo.svelte';
 
@@ -26,9 +28,14 @@
 </section>
 
 {#if open?.case}
-	<Modal title="Кейс: {open.case.name}" wide onClose={() => (open = null)}>
-		<p class="faint small">{open.client} · {open.business} · день {open.day}</p>
-		<CaseBoard c={open.case} />
+	{@const h = open}
+	{@const c = open.case}
+	<Modal title="Кейс: {c.name}" size="full" onClose={() => (open = null)}>
+		<CaseBoard final={c} first={h.first} killer={h.killer} ideaState={h.ideaState} custom={h.custom} />
+		{#snippet foot()}
+			<span class="faint small about">{h.custom ? h.business : `${h.client} · ${h.business}`} · день {h.day} · +{h.paid.toLocaleString('uk-UA')} ₴ · репутація {h.repDelta > 0 ? '+' : ''}{h.repDelta}</span>
+			<button class="btn" onclick={() => saveCase({ first: h.first, final: c, killer: h.killer, ideaState: h.ideaState, client: h.client, custom: h.custom })}><Icon name="save" size={16} />Зберегти картинкою</button>
+		{/snippet}
 	</Modal>
 {/if}
 
@@ -72,6 +79,10 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.about {
+		margin-right: auto;
+		white-space: normal;
 	}
 	.bad {
 		color: var(--text-3);

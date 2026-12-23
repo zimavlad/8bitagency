@@ -1,6 +1,6 @@
 <script lang="ts">
 	/** Власні svg-іконки 20×20, штрих 1.6. Emoji як іконки не вживаємо. */
-	type Name = 'inbox' | 'work' | 'team' | 'sun' | 'moon' | 'coffee' | 'x' | 'check' | 'edit' | 'send' | 'coin' | 'star' | 'flame' | 'bot' | 'plus' | 'reset' | 'pause' | 'play' | 'door' | 'menu' | 'pizza' | 'heart' | 'eye' | 'back' | 'up' | 'down';
+	type Name = 'inbox' | 'work' | 'team' | 'sun' | 'moon' | 'coffee' | 'x' | 'check' | 'edit' | 'send' | 'coin' | 'star' | 'flame' | 'bot' | 'plus' | 'reset' | 'pause' | 'play' | 'door' | 'menu' | 'pizza' | 'heart' | 'eye' | 'back' | 'up' | 'down' | 'smile' | 'meh' | 'zzz' | 'target' | 'save';
 	let { name, size = 18 }: { name: Name; size?: number } = $props();
 	const P: Record<Name, string> = {
 		inbox: 'M3 11h4l1.5 2.5h3L13 11h4M3 11l2-6h10l2 6v5H3z',
@@ -28,7 +28,12 @@
 		eye: 'M2 10s3-5.5 8-5.5 8 5.5 8 5.5-3 5.5-8 5.5S2 10 2 10zM10 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z',
 		back: 'M12.5 4.5L7 10l5.5 5.5',
 		up: 'M4.5 12.5L10 7l5.5 5.5',
-		down: 'M4.5 7.5L10 13l5.5-5.5'
+		down: 'M4.5 7.5L10 13l5.5-5.5',
+		smile: 'M3.5 6.5v7l3 3h7l3-3v-7l-3-3h-7zM7.5 8h.01M12.5 8h.01M6.5 11.5l1.5 2h4l1.5-2',
+		meh: 'M3.5 6.5v7l3 3h7l3-3v-7l-3-3h-7zM7.5 8h.01M12.5 8h.01M7 12.5h6',
+		zzz: 'M3 9h6l-6 7h6M11 3.5h5.5l-5.5 6h5.5',
+		target: 'M5 17V3M5 4h10l-2.5 3.5L15 11H5',
+		save: 'M10 3v9M6 8.5l4 4 4-4M3.5 13.5V17h13v-3.5'
 	};
 </script>
 

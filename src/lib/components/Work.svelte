@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Live } from '$lib/live.svelte';
-	import { CONTENT, CORE, TIER_NAME, type StepKey } from '$lib/types';
+	import { CONTENT, CORE, TIER_NAME, type RunPhase, type StepKey } from '$lib/types';
 	import Avatar from './Avatar.svelte';
 	import ElementCard from './ElementCard.svelte';
 	import Icon from './Icon.svelte';
@@ -9,13 +9,15 @@
 	import PixelLogo from './PixelLogo.svelte';
 
 	let { live, waiting, onOpen }: { live: Live; waiting: boolean; onOpen: () => void } = $props();
-	const run = $derived(live.run!);
+	/** Поки клієнт говорить, панель не видає його вердикту. */
+	const run = $derived(live.view!);
 
 	/** Три великі етапи замість дрібних кроків; деталі — у «Що було». */
 	const STAGES = ['Бренд-платформа', 'Комунікація', 'Оплата'];
-	const stageIdx = $derived(
-		run.phase === 'done' || run.phase === 'failed' ? 2 : ['content', 'images', 'player_content', 'rework_content', 'client_content', 'client_decision_content'].includes(run.phase) ? 1 : 0
-	);
+	const COMMS: RunPhase[] = ['content', 'images', 'player_content', 'rework_content', 'client_content', 'client_decision_content'];
+	const phase = $derived(run.phase === 'stuck' && run.stuck ? run.stuck.phase : run.phase);
+	const stopped = $derived(run.phase === 'stuck' || run.phase === 'failed');
+	const stageIdx = $derived(phase === 'done' || phase === 'failed' ? 2 : COMMS.includes(phase) ? 1 : 0);
 	const HISTORY: { key: StepKey; title: string }[] = [
 		{ key: 'strategy', title: 'Стратегія: розбір і порада колег' },
 		{ key: 'name', title: 'Ідея, назва й слоган: усі варіанти' },
@@ -40,8 +42,7 @@
 	const fill = $derived(task ? Math.min(100, ((task.done + Math.min(0.92, part)) / task.total) * 100) : 0);
 	const coreIds = $derived(CORE.filter((id) => run.elements[id]));
 	const contentIds = $derived(CONTENT.filter((id) => run.elements[id]));
-	const busy = $derived(run.phase !== 'done' && run.phase !== 'failed' && !waiting);
-
+	const busy = $derived(run.phase !== 'done' && !stopped && !waiting);
 </script>
 
 <section class="wrap">
@@ -65,7 +66,7 @@
 		{/each}
 	</ol>
 
-	{#if task && !waiting}
+	{#if task && !waiting && !stopped}
 		<div class="task panel" aria-live="polite">
 			<div class="tl"><span>{task.label || run.status}</span><span class="faint px">крок {Math.min(task.done + 1, task.total)} з {task.total}</span></div>
 			<div class="track"><b style:width="{fill}%"></b>{#each Array(Math.max(0, task.total - 1)) as _, i}<i style:left="{((i + 1) / task.total) * 100}%"></i>{/each}</div>
@@ -75,10 +76,11 @@
 
 	<div class="status panel" class:gold={waiting} aria-live="polite">
 		{#if run.paused}<Icon name="pause" size={16} />{:else if busy}<span class="spin" aria-hidden="true"></span>{/if}
-		<span>{run.paused ? 'Пауза: читай спокійно' : run.status}</span>
+		<span>{run.paused ? 'Пауза' : stopped ? 'Крок не вдався' : run.status}</span>
+		{#if run.paused}<button class="btn sm primary go" onclick={() => live.pause(false)}><Icon name="play" size={14} />Продовжити</button>{/if}
 	</div>
 	{#if waiting}<button class="btn human wide" onclick={onOpen}><Icon name="play" size={16} />Твій хід</button>{/if}
-	{#if run.error}<p class="err">{run.error}</p>{/if}
+	{#if run.error && !stopped}<p class="err">{run.error}</p>{/if}
 	{#if live.error}<p class="err">{live.error}</p>{/if}
 
 	{#if coreIds.length}
@@ -91,7 +93,7 @@
 	{/if}
 
 	{#if !run.result}
-		<button class="btn ghost sm drop" onclick={() => confirm(run.phase === 'failed' ? 'Закрити бриф?' : 'Кинути проєкт? Лишиться тільки передплата. Репутація й мораль просядуть.') && live.act({ action: 'drop' })}><Icon name="x" size={14} />{run.phase === 'failed' ? 'Закрити бриф' : 'Кинути проєкт'}</button>
+		<button class="btn ghost sm drop" onclick={() => (stopped || confirm('Кинути проєкт? Лишиться тільки передплата. Репутація й мораль просядуть.')) && live.act({ action: 'drop' })}><Icon name="x" size={14} />{stopped ? 'Кинути' : 'Кинути проєкт'}</button>
 	{/if}
 
 	<p class="faint tiny">{run.demo ? 'Демо: відповідає підставна модель, грошей не коштує.' : `Claude · викликів ${run.calls} · $${run.costUsd.toFixed(3)}${run.imagesUsd ? ` · картинки $${run.imagesUsd.toFixed(2)}` : ''}`}</p>
@@ -117,6 +119,7 @@
 <style lang="scss">
 	.wrap {
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		gap: 10px;
 	}
 	.brief {
@@ -228,6 +231,9 @@
 		align-items: center;
 		padding: 9px 12px;
 		font-size: 14px;
+	}
+	.go {
+		margin-left: auto;
 	}
 	.spin {
 		width: 10px;

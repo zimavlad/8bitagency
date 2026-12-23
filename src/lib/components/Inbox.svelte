@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Live } from '$lib/live.svelte';
-	import { TIER_NAME, tierOf } from '$lib/types';
+	import { CUSTOM_FEE, ROLE_NAME, TIER_NAME, tierOf } from '$lib/types';
 	import Avatar from './Avatar.svelte';
 	import Icon from './Icon.svelte';
 	import Modal from './Modal.svelte';
@@ -18,7 +18,10 @@
 		{ key: 'usp', label: 'УТП', hint: 'Що у вас є, чого нема в інших' }
 	];
 	const g = $derived(live.game!);
-	const locked = $derived(!!g.activeRun || g.bankrupt);
+	const sick = $derived((g.sick ?? []).map((r) => ROLE_NAME[r]));
+	/** Денний ліміт брифів на гравця; null — без ліміту (демо, власник). */
+	const spent = $derived(live.access.briefsLeft === 0);
+	const locked = $derived(!!g.activeRun || g.bankrupt || sick.length > 0 || spent);
 </script>
 
 <section class="wrap" data-tour="inbox">
@@ -28,7 +31,12 @@
 	</div>
 	{#if locked && g.activeRun}
 		<p class="muted">Команда зайнята брифом. Нові підождуть.</p>
+	{:else if sick.length}
+		<p class="muted">{sick.join(' і ')} на лікарняному. Дай команді вихідний.</p>
+	{:else if spent}
+		<p class="muted">Сьогоднішні брифи скінчились. Наступний завтра.</p>
 	{/if}
+	{#if live.error && !custom}<p class="err">{live.error}</p>{/if}
 	{#each g.inbox as b (b.id)}
 		<article class="brief panel rise">
 			<header>
@@ -40,7 +48,7 @@
 				<div class="fee"><Num value={b.fee} width={6} suffix=" ₴" /></div>
 			</header>
 			<p>«{b.text}»</p>
-			<p class="terms faint">{b.prepay.toLocaleString('uk-UA')} ₴ одразу · {(b.fee - b.prepay).toLocaleString('uk-UA')} ₴ — коли скаже «беру» · {TIER_NAME[b.tier]}{#if b.budget} · бюджет на рекламу {b.budget.toLocaleString('uk-UA')} ₴{/if}</p>
+			<p class="terms faint">{b.prepay.toLocaleString('uk-UA')} ₴ одразу · {(b.fee - b.prepay).toLocaleString('uk-UA')} ₴ — коли скаже «беру» · {TIER_NAME[b.tier]}{#if b.second} · вирішують двоє: {b.client.name} і {b.second.name}{/if}{#if b.budget} · бюджет на рекламу {b.budget.toLocaleString('uk-UA')} ₴{/if}</p>
 			<button class="btn primary" disabled={locked || live.busy} onclick={() => live.start({ briefId: b.id })}>Взяти бриф</button>
 		</article>
 	{:else}
@@ -61,7 +69,8 @@
 					<textarea id="f-{f.key}" rows="2" maxlength="400" placeholder={f.hint} bind:value={form[f.key]}></textarea>
 				{/if}
 			{/each}
-			<p class="faint small">Чек на твоєму рівні — {[0, 4000, 15000, 45000][tierOf(g.reputation)].toLocaleString('uk-UA')} ₴, 20% одразу. Клієнт тут ти: сам дивишся роботу і сам пишеш правки.</p>
+			<p class="faint small">Чек на твоєму рівні — {CUSTOM_FEE[tierOf(g.reputation)].toLocaleString('uk-UA')} ₴, 20% одразу. Клієнт тут ти: сам дивишся роботу і сам пишеш правки.</p>
+			{#if live.error}<p class="err">{live.error}</p>{/if}
 			<div class="row">
 				<button class="btn ghost" onclick={() => (custom = false)}>Скасувати</button>
 				<button class="btn primary" disabled={locked || live.busy || form.business.trim().length < 3} onclick={async () => { if (await live.start({ custom: form })) { custom = false; form = empty(); } }}>Взяти бриф</button>
@@ -144,6 +153,9 @@
 		display: flex;
 		gap: 8px;
 		justify-content: flex-end;
+	}
+	.err {
+		color: var(--bad);
 	}
 	.small {
 		font-size: 12px;

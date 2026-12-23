@@ -1,8 +1,8 @@
 import type { ElementId, ElementValue } from '$lib/types';
 
 /**
- * Перевірки якості кодом. Модель сама себе не оцінює: репутацію в індустрії рахує тільки цей файл.
- * Конфлікт гри: клієнт платить за «тупий перфоманс», а репутація падає саме від нього.
+ * Перевірки штампів кодом: чи лишились у фінальній версії знижки, «акція» і загальники.
+ * Репутацію вони не міняють — її вирішує стан ідеї (idea.ts); звідси лише примітка у підсумку.
  */
 
 const JUNK = ['якість', 'якісн', 'інновац', 'найкращ', 'для вас', 'разом з вами', 'надійн', 'зручн', 'унікальн', 'турбот', 'кращий вибір', 'ми цінуємо', 'лідер ринку'];
@@ -65,13 +65,6 @@ export function qualityOf(elements: ElementValue[]): { quality: number; notes: C
 		} else q -= 7;
 	}
 	return { quality: Math.max(0, Math.min(100, q)), notes, performanceHits };
-}
-
-/** Зміна репутації після брифу. Відмова клієнта при чесній роботі репутацію не топить. */
-export function reputationDelta(quality: number, verdict: 'ok' | 'reject' | 'dropped'): number {
-	if (verdict === 'dropped') return -3;
-	const base = Math.round((quality - 60) / 8);
-	return verdict === 'ok' ? base + 1 : Math.min(base, 1) - 1;
 }
 
 /** Цитата з рецензії має бути в тексті колеги дослівно (після нормалізації пробілів і лапок). */

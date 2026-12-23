@@ -1,14 +1,21 @@
 import { fail, redirect } from '@sveltejs/kit';
-import { COOKIE, authEnabled, checkPassword, token } from '$lib/server/auth';
+import { COOKIE, LOCKED, addressOf, authEnabled, checkPassword, forgetMisses, locked, noteMiss, token } from '$lib/server/auth';
 
 export function load() {
 	if (!authEnabled()) redirect(303, '/');
 }
 
 export const actions = {
-	default: async ({ request, cookies, url }) => {
+	default: async (event) => {
+		const { request, cookies, url } = event;
+		const who = `login:${addressOf(event)}`;
+		if (locked(who)) return fail(429, { error: LOCKED });
 		const form = await request.formData();
-		if (!checkPassword(String(form.get('password') ?? ''))) return fail(401, { wrong: true });
+		if (!checkPassword(String(form.get('password') ?? ''))) {
+			noteMiss(who);
+			return fail(401, { error: 'Не той пароль.' });
+		}
+		forgetMisses(who);
 		cookies.set(COOKIE, token(), { path: '/', httpOnly: true, sameSite: 'lax', secure: url.protocol === 'https:', maxAge: 60 * 60 * 24 * 30 });
 		redirect(303, '/');
 	}

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { Office, type SceneInput } from '$lib/scene/office';
+	import { sound, type SoundSettings } from '$lib/sound';
 	import type { Role, Spot } from '$lib/types';
 	import Icon from './Icon.svelte';
 
@@ -8,7 +9,32 @@
 	 * Головне меню (title) і меню паузи (Esc). Поляроїди — кадри з того самого офісу гри,
 	 * намальовані тим самим рендером, тож персонажі ті самі, що в роботі.
 	 */
-	let { mode, canContinue, onContinue, onNew, onTitle, onTour }: { mode: 'title' | 'pause'; canContinue: boolean; onContinue: () => void; onNew: () => void; onTitle: () => void; onTour?: () => void } = $props();
+	let {
+		mode, canContinue, onContinue, onNew, onTitle, onTour, calm = false, onCalm
+	}: {
+		mode: 'title' | 'pause';
+		canContinue: boolean;
+		onContinue: () => void;
+		onNew: () => void;
+		onTitle: () => void;
+		onTour?: () => void;
+		/** «Без тривог»: перемикач зʼявляється, лише якщо є кому його зберегти. */
+		calm?: boolean;
+		onCalm?: (on: boolean) => void;
+	} = $props();
+
+	let vol = $state<SoundSettings>({ music: 0, sfx: 0 });
+	const SLIDERS: { key: keyof SoundSettings; label: string }[] = [
+		{ key: 'music', label: 'Музика' },
+		{ key: 'sfx', label: 'Ефекти' }
+	];
+	function volume(key: keyof SoundSettings, v: number) {
+		vol[key] = v / 100;
+		// рух повзунка — теж жест: звук вмикається тут, а зміну одразу чути
+		sound.unlock();
+		sound.set({ [key]: v / 100 });
+		if (key === 'music') sound.preview();
+	}
 
 	let shots = $state<{ src: string; cap: string; rot: number }[]>([]);
 
@@ -53,6 +79,7 @@
 			input: { ...base, agents: agents({ strategist: 'desk', copywriter: 'table', designer: 'armchair' }), hour: 14, still: {
 				stickers: 'designer',
 				place: { copywriter: { gx: 1.4, gy: 3.45 } },
+				cat: { gx: 1.32, gy: 4.3, pose: 'sleep' },
 				expr: { designer: 'sleep', copywriter: 'wink' },
 				emote: { designer: 'zzz', copywriter: null, strategist: null }
 			} },
@@ -61,6 +88,7 @@
 	];
 
 	onMount(() => {
+		vol = sound.settings();
 		shots = FRAMES.map((f, i) => {
 			const art = Office.still(f.input);
 			const [x, y, w] = f.crop;
@@ -95,9 +123,19 @@
 			{#if canContinue}<button class="btn primary wide" onclick={onContinue}><Icon name="play" size={16} />Продовжити</button>{/if}
 			<button class="btn wide" class:primary={!canContinue} onclick={() => (canContinue ? confirm('Почати нову гру? Поточна агенція закриється, прогрес зітреться.') && onNew() : onNew())}><Icon name="plus" size={16} />Нова гра</button>
 			{#if onTour}<button class="btn wide" onclick={onTour}><Icon name="eye" size={16} />Мануал</button>{/if}
-			<button class="btn wide" disabled title="Звук буде пізніше"><Icon name="bot" size={16} />Звук: скоро</button>
 			{#if mode === 'pause'}<button class="btn ghost wide" onclick={onTitle}><Icon name="back" size={16} />Головне меню</button>{/if}
 		</nav>
+		<div class="set">
+			{#each SLIDERS as { key, label }}
+				<label class="vol">
+					<span>{label}</span>
+					<input type="range" min="0" max="100" step="5" value={Math.round(vol[key] * 100)} style:--v="{vol[key] * 100}%" oninput={(e) => volume(key, e.currentTarget.valueAsNumber)} onchange={() => key === 'sfx' && sound.play('stamp')} />
+				</label>
+			{/each}
+			{#if onCalm}
+				<label class="calm"><input type="checkbox" checked={calm} onchange={(e) => onCalm(e.currentTarget.checked)} /><i><Icon name="check" size={14} /></i><span>Без тривог</span></label>
+			{/if}
+		</div>
 	</div>
 </div>
 
@@ -112,14 +150,16 @@
 		place-items: center;
 		padding: 16px;
 		background: radial-gradient(circle at 50% 40%, #262a33, #101215 70%);
-		overflow: hidden;
+		/* телефон боком: меню вище за екран — прокручується */
+		overflow: auto;
 		&.pause {
 			background: rgba(8, 9, 12, 0.72);
 		}
 	}
 	.wall {
-		position: absolute;
+		position: fixed;
 		inset: 0;
+		overflow: hidden;
 		display: grid;
 		grid-template-columns: repeat(2, 1fr);
 		grid-template-rows: repeat(2, 1fr);
@@ -177,7 +217,7 @@
 		display: grid;
 		gap: 12px;
 		text-align: center;
-		background: color-mix(in srgb, var(--surface-1) 94%, transparent);
+		background: var(--surface-1);
 	}
 	h1 {
 		font-family: var(--title);
@@ -193,6 +233,96 @@
 	nav {
 		display: grid;
 		gap: 8px;
+	}
+	.set {
+		display: grid;
+		gap: 4px;
+		padding-top: 12px;
+		border-top: 2px solid var(--line);
+		font-family: var(--pixel);
+		font-size: 15px;
+		color: var(--text-2);
+	}
+	.vol {
+		display: grid;
+		grid-template-columns: 72px 1fr;
+		align-items: center;
+		gap: 12px;
+		text-align: left;
+		min-height: 32px;
+	}
+	/* повзунок із пікселів: жолобок у два тони й квадратна ручка */
+	input[type='range'] {
+		appearance: none;
+		-webkit-appearance: none;
+		width: 100%;
+		height: 32px;
+		background: none;
+		cursor: pointer;
+		--track: linear-gradient(90deg, var(--accent) var(--v), var(--surface-3) var(--v));
+		&::-webkit-slider-runnable-track {
+			height: 10px;
+			border: 2px solid #0c0d10;
+			background: var(--track);
+		}
+		&::-moz-range-track {
+			height: 6px;
+			border: 2px solid #0c0d10;
+			background: var(--track);
+		}
+		&::-webkit-slider-thumb {
+			-webkit-appearance: none;
+			width: 14px;
+			height: 22px;
+			margin-top: -8px;
+			border: 2px solid #0c0d10;
+			border-radius: 0;
+			background: var(--text);
+		}
+		&::-moz-range-thumb {
+			width: 10px;
+			height: 18px;
+			border: 2px solid #0c0d10;
+			border-radius: 0;
+			background: var(--text);
+		}
+		&:focus-visible {
+			outline: 2px solid var(--human);
+			outline-offset: -2px;
+		}
+	}
+	.calm {
+		position: relative;
+		display: grid;
+		grid-template-columns: 22px 1fr;
+		align-items: center;
+		gap: 10px;
+		min-height: 36px;
+		text-align: left;
+		cursor: pointer;
+		input {
+			position: absolute;
+			inset: 0;
+			opacity: 0;
+			cursor: pointer;
+		}
+		i {
+			display: grid;
+			place-items: center;
+			width: 22px;
+			height: 22px;
+			border: 2px solid var(--line-hi);
+			background: var(--surface-1);
+			color: transparent;
+		}
+		input:checked + i {
+			border-color: #0c0d10;
+			background: var(--accent);
+			color: var(--accent-ink);
+		}
+		input:focus-visible + i {
+			outline: 2px solid var(--human);
+		}
 	}
 
 	@media (max-width: 640px) {

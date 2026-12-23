@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { sceneOnly } from './run';
 import { SCHEMA, clean, mixText } from './steps';
 import type { ElementValue } from '$lib/types';
-import { qualityOf, quoteFound, reputationDelta } from './checks';
+import { qualityOf, quoteFound } from './checks';
 
 const el = (id: ElementValue['id'], text: string, details: string[] = []): ElementValue => ({ id, text, details, reworks: 0 });
 
@@ -28,11 +28,6 @@ describe('перевірки', () => {
 	it('штамп — лише з початку слова: «реакція» не «акція»', () => {
 		const reels = el('reels', 'Три ідеї', ['Біля кінотеатру пропонуємо переказ до сеансу. Перша реакція: «ви шо, спойлери?!»']);
 		expect(qualityOf([reels])).toMatchObject({ quality: 100, performanceHits: 0 });
-	});
-
-	it('репутація: відмова тупого клієнта при чесній роботі не топить', () => {
-		expect(reputationDelta(100, 'reject')).toBeGreaterThanOrEqual(0);
-		expect(reputationDelta(30, 'ok')).toBeLessThan(0);
 	});
 
 	it('цитата шукається дослівно', () => {

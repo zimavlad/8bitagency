@@ -36,9 +36,13 @@ describe('бриф від початку до оплати', () => {
 		const { run, model, images, dataDir } = mk();
 		run.start();
 		await until(() => run.state.phase === 'pick_name');
-		// до вибору назви: стратегиня (читання, позиціонування), поради колег, ідея і назви копірайтера
-		expect(model.requests.map((r) => r.purpose).filter((p) => p !== 'gpt')).toEqual(['read', 'review', 'review', 'core', 'core', 'core']);
-		expect(run.state.elements.idea?.text).toBeTruthy();
+		// до вибору: стратегиня (читання, позиціонування), поради колег, ідеї копірайтера, дві рецензії поруч із назвами
+		const calls = model.requests.map((r) => r.purpose).filter((p) => p !== 'gpt');
+		expect(calls.slice(0, 5)).toEqual(['read', 'review', 'review', 'core', 'core']);
+		expect(calls.slice(5).sort()).toEqual(['core', 'review', 'review']);
+		// ідея стає ідеєю, лише коли її обрали
+		expect(run.state.elements.idea).toBeUndefined();
+		expect(run.state.bundles).toHaveLength(3);
 		expect(run.state.options).toHaveLength(3);
 		expect(run.decide({ action: 'pick', index: 5 })).toMatch(/Нема/);
 		// не подобається — ще варіанти
@@ -46,11 +50,12 @@ describe('бриф від початку до оплати', () => {
 		expect(run.decide({ action: 'more' })).toBeNull();
 		await until(() => run.state.phase === 'pick_name' && run.state.rerolls === 1);
 		expect(run.state.steps.find((x) => x.key === 'name')?.lines.join(' ')).toMatch(/Забраковано/);
-		void first;
+		expect(run.state.options.map((o) => o.name).join()).not.toBe(first);
+		const chosen = run.state.bundles![1];
 		expect(run.decide({ action: 'pick', index: 1 })).toBeNull();
 		// знак: три варіанти, гравець обирає — і платформа одразу йде клієнту, без зведення
 		await until(() => run.state.phase === 'client_decision_core');
-		expect(run.state.elements.name?.text).toBe('Свої');
+		expect(run.state.elements.name?.text).toBe(chosen.name);
 		expect(run.state.elements.logo?.logo?.shapes.length).toBeGreaterThan(0);
 		expect(model.requests.filter((r) => r.purpose === 'rework')).toHaveLength(0);
 
@@ -81,7 +86,7 @@ describe('бриф від початку до оплати', () => {
 		expect(run.state.elements.youtube?.image).toMatch(/youtube-/);
 		expect(images.prompts.find((p) => p.includes('storyboard'))).toBeTruthy();
 		// кожен етап можна переглянути: варіанти назви, знак, кола клієнта
-		expect(run.state.steps.find((x) => x.key === 'name')?.lines).toHaveLength(8);
+		expect(run.state.steps.find((x) => x.key === 'name')?.lines).toHaveLength(6);
 		expect(run.state.steps.find((x) => x.key === 'logo')?.logos?.length).toBeGreaterThan(1);
 		expect(run.state.strategy?.insight).toBeTruthy();
 		expect(images.prompts[0]).toContain('original characters');
@@ -91,7 +96,8 @@ describe('бриф від початку до оплати', () => {
 		// один раунд до трьох правок керівника; порожні поля пропускаються
 		expect(run.decide({ action: 'edit', notes: ['', '  '] })).toMatch(/хоча б одну/);
 		expect(run.decide({ action: 'edit', notes: ['сміливіше', '', 'про швидкість'] })).toBeNull();
-		await until(() => model.requests.filter((r) => r.purpose === 'rework').length >= 4 + 6 && run.state.phase === 'player_content' && !run.state.editAvailable);
+		await until(() => run.state.phase === 'player_content' && !run.state.editAvailable);
+		expect(model.requests.filter((r) => text(r.params.messages.at(-1)).includes('дав правки до каналів'))).toHaveLength(4);
 		expect(run.decide({ action: 'edit', notes: ['ще'] })).toMatch(/вже використано/);
 		run.decide({ action: 'submit' });
 		await until(() => run.state.phase === 'client_decision_content');
@@ -107,7 +113,7 @@ describe('бриф від початку до оплати', () => {
 		expect(run.state.result?.paid).toBe(brief.fee);
 		expect(run.state.result?.pay.map((p) => p.amount)).toEqual([brief.prepay, brief.fee - brief.prepay]);
 		expect(brief.prepay).toBe(brief.fee * 0.2);
-		expect(run.trace.length).toBe(model.requests.length + 6);
+		expect(run.trace.length).toBe(model.requests.length + images.prompts.length);
 	});
 
 	it('хто що бачить: колеги бачать лише розбір стратегині; копірайтер не бачить знака', async () => {
@@ -118,9 +124,9 @@ describe('бриф від початку до оплати', () => {
 		expect(reads).toHaveLength(1);
 		expect(reads[0].who).toMatch(/strategist$/);
 		for (const r of model.requests.filter((r) => r.purpose === 'review')) {
-			expect(r.params.model).toBe('claude-sonnet-5-5');
+			expect(r.params.model).toBe(r.who.includes('review:') ? MODELS.review : MODELS.agent);
 			expect(r.params.messages).toHaveLength(1);
-			expect(text(r.params.messages)).toContain('Інсайт:');
+			if (!r.who.includes('review:')) expect(text(r.params.messages)).toContain('Інсайт:');
 		}
 		const naming = model.requests.find((r) => r.purpose === 'core' && r.who.endsWith('copywriter'))!;
 		expect(text(naming.params.messages)).toContain(run.state.elements.positioning!.text.slice(0, 20));
@@ -329,7 +335,7 @@ describe('правки гравця з прогону 15.10', () => {
 		run.start();
 		await until(() => run.state.phase === 'pick_name');
 		expect(refused).toBe(1);
-		expect(run.state.elements.idea?.text).toBeTruthy();
+		expect(run.state.bundles).toHaveLength(3);
 		const idea = run.trace.filter((t) => t.who === 'copywriter' && t.purpose === 'core');
 		expect(idea.map((t) => t.stop)).toEqual(['refusal', 'end_turn', 'end_turn']);
 		expect(run.state.costUsd).toBeGreaterThan(0);

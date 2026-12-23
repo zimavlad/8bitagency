@@ -8,14 +8,41 @@
 - Coolify: проєкт `myvjs2gabizimsezjwrxwdzu`, застосунок `8bitagency`, uuid `6nhhj4epymmejq04xjg2kymr`.
   Public repository https://github.com/zimavlad/8bitagency, гілка `claude/8bit-agency-simulation-VlcSI`,
   build pack `dockerfile`, порт 3000 (на хост не пробрасується).
-- Том `6nhhj4epymmejq04xjg2kymr-data` → `/data`: `save.json` і база знань `knowledge/<роль>/`.
+- Том `6nhhj4epymmejq04xjg2kymr-data` → `/data`: сейви `players/`, журнали `journal/`, архів `runs/`, картинки `images/`, база знань `knowledge/<роль>/`.
   На хості: `/var/lib/docker/volumes/6nhhj4epymmejq04xjg2kymr-data/_data`.
 
 ## Змінні (лише назви)
 
 `ANTHROPIC_API_KEY`, `GAME_PASSWORD`, `DATA_DIR=/data`, `PORT=3000`, `HOST=0.0.0.0`,
 `PROTOCOL_HEADER=x-forwarded-proto`, `HOST_HEADER=x-forwarded-host`, `ADDRESS_HEADER=x-forwarded-for`, `XFF_DEPTH=1`.
-Необовʼязкові: `AGENCY_MODEL`, `REVIEW_MODEL`, `CLIENT_MODEL`, `GPT_MODEL`.
+Необовʼязкові: `GEMINI_API_KEY` (картинки), `AGENCY_MODEL`, `CREATIVE_MODEL`, `REVIEW_MODEL`, `CLIENT_MODEL`, `GPT_MODEL`.
+
+Гроші й доступ (усі необовʼязкові, після зміни потрібен перезапуск):
+
+| Змінна | Що робить | Якщо не задано |
+|---|---|---|
+| `OWNER_KEY` | Ключ для сторінки `/owner`, від 8 знаків (краще 20+) | береться `ADMIN_TOKEN`; нема й його — баланс у грі не змінити |
+| `ADMIN_TOKEN` | Логи, архів і база знань через `/api/admin/*`, від 16 знаків | адмінка закрита |
+| `DAILY_USD_CAP` | Скільки доларів на добу сервер витрачає на моделі й картинки, на всіх | 10 |
+| `PLAYER_BRIEFS_PER_DAY` | Скільки брифів на добу бере один гравець | 5 |
+| `MAX_ACTIVE_RUNS` | Скільки брифів іде одночасно на всьому сервері | 6 |
+
+`0` в останніх трьох — зовсім не можна; порожнє чи не число — значення з таблиці.
+
+### Режим власника
+
+Відкрити `/owner`, ввести ключ. Режим діє 30 днів у цьому браузері: можна міняти баланс API, ліміт брифів
+на гравця не діє (денна сума сервера діє). «Вийти» прибирає режим лише в цьому браузері; щоб закрити всюди —
+змінити `OWNER_KEY`. Після 10 помилок з однієї адреси вхід закрито на 15 хвилин.
+
+### Як рахується денна сума
+
+Файл `/data/limits.json`: витрачено за добу, скільки брифів узято. Обнуляється опівночі за Києвом, перезапуск
+переживає. Новий бриф не дають, якщо витрачене плюс по $1 на кожен бриф, що йде, перевищить межу (кожен старт рахується
+щонайменше за $0.10, бо обірвані запити теж платні). Бриф, що вже
+йде, при досягненні межі чекає до завтра. Без ключа Claude (демо) діє лише `MAX_ACTIVE_RUNS`.
+Щоб відкрити гру раніше — підняти `DAILY_USD_CAP`. Це запобіжник гри, а не провайдера: місячний ліміт у консолях
+Anthropic і Google варто поставити окремо.
 
 ## Деплой
 
@@ -24,7 +51,8 @@
     curl -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_API_URL/api/v1/deploy?uuid=6nhhj4epymmejq04xjg2kymr"
     # далі GET $COOLIFY_API_URL/api/v1/deployments/<deployment_uuid> до status=finished
 
-Збірка ~30 с, простій 15–20 с; активний бриф після редеплою губиться (гра — ні).
+Збірка ~30 с, простій 15–20 с. Бриф, що йде, після редеплою продовжується з того самого місця (журнал `/data/journal/`);
+якщо журнал від іншої версії гри — повертається у вхідні без втрат. Том `/data` має бути постійним.
 Перенос у `main`: спершу `PATCH …/applications/6nhhj4epymmejq04xjg2kymr {"git_branch":"main"}`, потім деплой.
 
 API Coolify — https://coolify.91.99.8.73.sslip.io (домен Coolify увімкнено 04.10.2026). Через `http://…:8000`
@@ -39,7 +67,6 @@ API Coolify — https://coolify.91.99.8.73.sslip.io (домен Coolify увім
 
 ## Живі перевірки на справжньому Claude
 
-    LIVE_CLAUDE=1 ANTHROPIC_API_KEY=… npx vitest run src/lib/server/game/live.test.ts       # кожен тип запиту, ~$0.05
     LIVE_CLAUDE=1 ANTHROPIC_API_KEY=… npx vitest run src/lib/server/game/live-full.test.ts  # повний бриф, ~$0.4, ~2 хв
 
 ## Граблі

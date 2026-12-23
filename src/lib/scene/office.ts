@@ -1,5 +1,5 @@
-import { ROLES, ROLE_NAME, type LogoSpec, type Role, type Speaker, type Spot } from '$lib/types';
-import { BACK, BODY, CAT, EMOTE, FACE, LEGS, PALETTE, SPRITE_H, SPRITE_W, clientSprite, withFace, type Expr, type SpriteId } from './sprites';
+import { ROLES, ROLE_NAME, type LogoSpec, type Role, type Speaker, type Spot, type UpgradeId, type Vibe } from '$lib/types';
+import { BACK, BODY, CAT, CAT_PALETTE, EMOTE, FACE, LEGS, PALETTE, SPRITE_H, SPRITE_W, clientSprite, withFace, type CatPose, type Expr, type SpriteId } from './sprites';
 
 /**
  * Ізометричний офіс у справжній піксельній сітці, як у Stardew Valley: сцена малюється в маленьке
@@ -26,6 +26,18 @@ export interface SceneInput {
 	coffee?: number;
 	/** Настрій клієнта 0..100: від нього обличчя, коли він говорить. */
 	clientMood?: number;
+	/** Як тримається команда: бадьорі усміхаються, сонні сутуляться й куняють. На роботу не впливає — лише вигляд. */
+	vibe?: Vibe;
+	/** Є — у кімнаті живе кіт. petted: сьогодні вже погладили; коли стає true — мружиться, над ним серце. */
+	cat?: { petted?: boolean };
+	/** Куплене в офіс: кожна річ стоїть у кімнаті, крізь неї не ходять. */
+	upgrades?: UpgradeId[];
+	/** Повітряна тривога: усі виходять і не повертаються до відбою. */
+	alert?: boolean;
+	/** Світла нема: лампи й екрани темні. З генератором — працюють. */
+	blackout?: boolean;
+	/** На лікарняному — в офісі їх нема. */
+	sick?: Role[];
 	/** Для кадрів меню: хто де стоїть, з яким обличчям і що в руках. */
 	still?: Still;
 }
@@ -39,6 +51,7 @@ export interface Still {
 	mic?: SpriteId;
 	stickers?: SpriteId;
 	party?: boolean;
+	cat?: { gx: number; gy: number; h?: number; pose: CatPose; left?: boolean };
 }
 
 /* ─────────── геометрія ─────────── */
@@ -47,6 +60,10 @@ const OX = GH * TW + PAD;
 const OY = WH + PAD;
 export const SCENE_W = (GW + GH) * TW + PAD * 2; // 358
 export const SCENE_H = (GW + GH) * TH + WH + PAD * 2; // 270
+/** Сама кімната всередині арту — без порожнього поля PAD по краях. */
+const ROOM_W = (GW + GH) * TW, ROOM_H = (GW + GH) * TH + WH;
+/** Скільки кімнати можна сховати за край рами (карниз і кути), щоб узяти наступний цілий крок масштабу. */
+const CROP = 1.08;
 /** Наскільки можна наблизити офіс понад «вся кімната в кадрі». */
 const ZOOM_MAX = 3;
 
@@ -104,37 +121,61 @@ const doorVis = (c: { gx: number }) => Math.max(0, Math.min(1, (c.gx - DOOR_OUT.
 const DOORWAY = [wL(4.6, 0), wL(5.65, 0), wL(5.65, 49), wL(4.6, 49)];
 const APRON = [s(0, 4.6), s(0.4, 4.6), s(0.4, 5.65), s(0, 5.65)];
 const SPOTS: Record<Role, Record<Spot, { gx: number; gy: number }>> = {
-	strategist: { desk: { gx: 1.45, gy: 1.55 }, table: { gx: 1.7, gy: 4.2 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 5.75, gy: 4.25 }, away: DOOR_OUT, armchair: ARMCHAIR },
+	strategist: { desk: { gx: 1.45, gy: 1.55 }, table: { gx: 1.7, gy: 4.75 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 5.75, gy: 4.25 }, away: DOOR_OUT, armchair: ARMCHAIR },
 	copywriter: { desk: { gx: 3.85, gy: 1.55 }, table: { gx: 3.4, gy: 2.95 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 5.85, gy: 5.45 }, away: DOOR_OUT, armchair: ARMCHAIR },
 	designer: { desk: { gx: 6.25, gy: 1.55 }, table: { gx: 5.3, gy: 4.95 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 7.5, gy: 5.75 }, away: DOOR_OUT, armchair: ARMCHAIR }
 };
-const CLIENT_TABLE = { gx: 3.45, gy: 5.85 };
+const CLIENT_TABLE = { gx: 3.95, gy: 5.8 };
 
 /* ─────────── обхід меблів ─────────── */
 type G = { gx: number; gy: number };
 const CELL = 0.2;
 const COLS = Math.round(GW / CELL), ROWS_N = Math.round(GH / CELL);
 /** Перешкоди на підлозі (gx1, gy1, gx2, gy2): столи, стіл нарад, крісло, кавовий куток, коробка, вазони, торшер. */
-const OBSTACLES: [number, number, number, number][] = [
+type Box = [number, number, number, number];
+const OBSTACLES: Box[] = [
 	[0.75, 0.3, 2.3, 1.2], [3.15, 0.3, 4.7, 1.2], [5.55, 0.3, 7.1, 1.2],
-	[2.2, 3.6, 4.6, 5.2], [0.15, 3.6, 0.95, 4.4], [6.5, 3.9, 7.9, 4.95], [7.3, 2.35, 7.92, 2.97],
-	[0.15, 0.15, 0.7, 0.7], [GW - 0.75, 0.15, GW - 0.15, 0.7], [0.22, 3.12, 0.5, 3.4], [6.6, 5.2, 7.0, 5.6]
+	[2.2, 3.6, 4.6, 5.2], [6.5, 3.9, 7.9, 4.95], [7.3, 2.35, 7.92, 2.97],
+	[0.15, 0.15, 0.7, 0.7], [GW - 0.75, 0.15, GW - 0.15, 0.7],
+	// вазон біля кави: під ним лишається прохід до місця дизайнера, інакше він ішов навпростець крізь стіл
+	[6.62, 5.2, 6.9, 5.5]
 ];
-let BLOCKED: boolean[] | null = null;
-function blocked(): boolean[] {
-	if (BLOCKED) return BLOCKED;
-	const m = 0.14;
-	BLOCKED = [];
+/** Диван стає на місце крісла, і торшер відсувається до дошки. Генератор — на майданчику за кімнатою, проходу не займає. */
+const SOFA = { gx: 0.15, gy: 2.75, d: 1.65 };
+const lampAt = (up: UpgradeId[]) => ({ gx: 0.35, gy: up.includes('sofa') ? 2.55 : 3.25 });
+/** Рослини й друга лампа: торшер між столами копірайтера й дизайнера, два вазони праворуч. */
+const LAMP2 = { gx: 5.12, gy: 0.42 };
+const PLANTS = [{ gx: 7.6, gy: 1.85 }, { gx: 7.6, gy: 3.42 }];
+/** Майданчик за правим краєм: генератор не стоїть там, де дихають люди. */
+const PAD_OUT = { gx: 8.04, gy: 2.5, w: 0.62, d: 1.1 };
+function obstacles(up: UpgradeId[]): Box[] {
+	const near = (p: { gx: number; gy: number }, r: number): Box => [p.gx - r, p.gy - r, p.gx + r, p.gy + r];
+	return [
+		...OBSTACLES,
+		up.includes('sofa') ? [SOFA.gx, SOFA.gy, SOFA.gx + 0.8, SOFA.gy + SOFA.d] : [0.15, 3.6, 0.95, 4.4],
+		near(lampAt(up), 0.14),
+		...(up.includes('plants') ? [near(LAMP2, 0.14), ...PLANTS.map((p) => near(p, 0.18))] : [])
+	];
+}
+/** Від набору меблів: у меню й у грі офіси різні. */
+const BLOCKED = new Map<string, boolean[]>();
+function blocked(up: UpgradeId[]): boolean[] {
+	const key = [...up].sort().join();
+	const known = BLOCKED.get(key);
+	if (known) return known;
+	const m = 0.14, list = obstacles(up);
+	const grid: boolean[] = [];
 	for (let y = 0; y < ROWS_N; y++)
 		for (let x = 0; x < COLS; x++) {
 			const cx = (x + 0.5) * CELL, cy = (y + 0.5) * CELL;
-			BLOCKED.push(cx < 0.12 || cy < 0.12 || cx > GW - 0.12 || cy > GH - 0.12 || OBSTACLES.some(([a, b, c, d]) => cx > a - m && cx < c + m && cy > b - m && cy < d + m));
+			grid.push(cx < 0.12 || cy < 0.12 || cx > GW - 0.12 || cy > GH - 0.12 || list.some(([a, b, c, d]) => cx > a - m && cx < c + m && cy > b - m && cy < d + m));
 		}
-	return BLOCKED;
+	BLOCKED.set(key, grid);
+	return grid;
 }
 const cellOf = (p: G) => [Math.max(0, Math.min(COLS - 1, Math.floor(p.gx / CELL))), Math.max(0, Math.min(ROWS_N - 1, Math.floor(p.gy / CELL)))];
-function clearLine(a: G, b: G): boolean {
-	const B = blocked();
+function clearLine(a: G, b: G, up: UpgradeId[]): boolean {
+	const B = blocked(up);
 	const [ax, ay] = cellOf(a), [bx, by] = cellOf(b);
 	const n = Math.ceil(Math.hypot(b.gx - a.gx, b.gy - a.gy) / (CELL / 3));
 	for (let i = 1; i < n; i++) {
@@ -145,10 +186,12 @@ function clearLine(a: G, b: G): boolean {
 	}
 	return true;
 }
+/** Чи точка всередині меблів (без запасу, який обходить пошук шляху). */
+export const inFurniture = (p: G, up: UpgradeId[] = []) => obstacles(up).some(([a, b, c, d]) => p.gx > a && p.gx < c && p.gy > b && p.gy < d);
 /** A* по сітці 0,2 клітинки; старт і ціль завжди прохідні (крісло, стілець — це цілі). Шлях спрямлюється. */
-export function findPath(from: G, to: G): G[] {
-	if (clearLine(from, to)) return [to];
-	const B = blocked();
+export function findPath(from: G, to: G, up: UpgradeId[] = []): G[] {
+	if (clearLine(from, to, up)) return [to];
+	const B = blocked(up);
 	const [sx, sy] = cellOf(from), [ex, ey] = cellOf(to);
 	const idx = (x: number, y: number) => y * COLS + x;
 	const open = new Map<number, number>([[idx(sx, sy), 0]]);
@@ -182,7 +225,7 @@ export function findPath(from: G, to: G): G[] {
 	let i = 0;
 	while (i < cells.length) {
 		let j = cells.length - 1;
-		while (j > i && !clearLine(at, cells[j])) j--;
+		while (j > i && !clearLine(at, cells[j], up)) j--;
 		out.push(cells[j]);
 		at = cells[j];
 		i = j + 1;
@@ -191,7 +234,27 @@ export function findPath(from: G, to: G): G[] {
 }
 
 /** Предмети, з якими можна взаємодіяти кліком. */
-export type Thing = 'coffee' | 'pizza' | 'door';
+export type Thing = 'coffee' | 'pizza' | 'door' | 'cat';
+/** Прямокутник у CSS-пікселях сцени. */
+export interface Rect { l: number; t: number; r: number; b: number }
+
+/* ─────────── кіт: де буває ─────────── */
+/** h — висота місця над підлогою (тоді floor — звідки стрибає), depth — порядок малювання поверх меблів. */
+export interface CatSpot { gx: number; gy: number; h?: number; floor?: G; depth?: number; sleep?: boolean; left?: boolean }
+export function catSpots(up: UpgradeId[]): CatSpot[] {
+	const sofa = up.includes('sofa');
+	return [
+		{ gx: 2.85, gy: 1.7, sleep: true }, // пляма сонця посеред кімнати
+		{ gx: 2.72, gy: 0.14, h: 27, floor: { gx: 2.72, gy: 0.62 }, depth: 0.7 }, // підвіконня
+		sofa ? { gx: 0.58, gy: 3.2, h: 10, floor: { gx: 1.25, gy: 3.2 }, depth: 3.85, sleep: true } : { gx: 0.58, gy: 3.98, h: 11, floor: { gx: 1.25, gy: 3.98 }, depth: 5.5, sleep: true },
+		{ gx: 3.42, gy: 0.98, h: 17, floor: { gx: 3.2, gy: 1.5 }, depth: 4.8 }, // папери копірайтера
+		{ gx: 7.61, gy: 2.68, h: 13, floor: { gx: 7.05, gy: 2.68 }, depth: 10.1, sleep: true, left: true }, // коробка: куди ж без неї
+		{ gx: 4.4, gy: 2.7 }
+	];
+}
+/** Поки в офісі нікого через тривогу, кіт чекає біля дверей. */
+const CAT_WAITS: CatSpot = { gx: 1.15, gy: 5.05, left: true };
+const CAT_ON_SEAT = 2;
 
 export class Office {
 	private ctx: CanvasRenderingContext2D;
@@ -202,7 +265,7 @@ export class Office {
 	private TX = 0;
 	private TY = 0;
 	private DPR = 1;
-	private pos: Record<SpriteId, { gx: number; gy: number; tx: number; ty: number; path?: G[]; wait?: number; walk?: number }>;
+	private pos: Record<SpriteId, { gx: number; gy: number; tx: number; ty: number; path?: G[]; wait?: number; walk?: number; enter?: boolean }>;
 	/** Двері: 0 — зачинені, 1 — відчинені; doorHold — скільки ще тримати відчиненими після останнього, хто пройшов. */
 	private door = 0;
 	private doorHold = 0;
@@ -212,6 +275,11 @@ export class Office {
 	private input: SceneInput;
 	private ro: ResizeObserver;
 	private hidden = false;
+	/** Кіт: spot — куди йде або де сидить; jump — 0..1, поки стрибає між підлогою й меблями. */
+	private cat = { gx: 2.85, gy: 1.7, h: 0, spot: 0, waits: false, sleep: true, until: 24, n: 0, left: false, walk: 0, path: [] as G[], jump: null as null | { from: G & { h: number }; to: G & { h: number }; k: number } };
+	private pettedAt = -9;
+	/** Клієнт щойно переступив поріг: команда обертається. */
+	private noticeAt = -9;
 
 	constructor(private canvas: HTMLCanvasElement, private stage: HTMLElement, input: SceneInput) {
 		this.ctx = canvas.getContext('2d')!;
@@ -231,6 +299,8 @@ export class Office {
 		this.ro.observe(stage);
 		this.fit();
 		this.update(input);
+		// хто на лікарняному чи в укритті на момент відкриття сторінки — того вже нема, без сцени виходу
+		for (const r of ROLES) if (input.alert || input.sick?.includes(r)) this.pos[r] = { ...DOOR_OUT, tx: DOOR_OUT.gx, ty: DOOR_OUT.gy };
 		document.addEventListener('visibilitychange', this.onVis);
 		this.raf = requestAnimationFrame(this.loop);
 	}
@@ -248,7 +318,17 @@ export class Office {
 		if (!this.hidden) { this.last = 0; this.raf = requestAnimationFrame(this.loop); }
 	};
 
+	private get up(): UpgradeId[] {
+		return this.input.upgrades ?? [];
+	}
+	/** Світла справді нема: відключення й без генератора. */
+	private get dark(): boolean {
+		return !!this.input.blackout && !this.up.includes('generator');
+	}
+
 	update(input: SceneInput) {
+		if (input.cat?.petted && this.input.cat && !this.input.cat.petted) this.pettedAt = this.t;
+		if ((input.upgrades ?? []).join() !== this.up.join()) this.bg = null;
 		this.input = input;
 		let queue = 0;
 		const go = (k: SpriteId, t: G) => {
@@ -259,13 +339,14 @@ export class Office {
 			// Крізь двері — лише через поріг: за стіною сітки нема, тож шлях = поріг + обхід меблів у кімнаті.
 			const fromOut = c.gx < 0.05, toOut = t.gx < 0;
 			if (fromOut && toOut) { c.path = [t]; return; }
-			c.path = [...(fromOut ? [DOOR_IN] : []), ...findPath(fromOut ? DOOR_IN : c, toOut ? DOOR_IN : t), ...(toOut ? [t] : [])];
+			c.path = [...(fromOut ? [DOOR_IN] : []), ...findPath(fromOut ? DOOR_IN : c, toOut ? DOOR_IN : t, this.up), ...(toOut ? [t] : [])];
 			// хто заходить разом (повернулись з вихідного) — по одному, а не купою в одній точці
 			if (fromOut) c.wait = 0.55 * queue++;
+			c.enter = fromOut && k === 'client';
 		};
 		const pl = input.still?.place ?? {};
-		for (const r of ROLES) go(r, pl[r] ?? SPOTS[r][input.away ? 'away' : input.agents[r].spot]);
-		go('client', pl.client ?? (input.clientInOffice ? CLIENT_TABLE : DOOR_OUT));
+		for (const r of ROLES) go(r, pl[r] ?? SPOTS[r][input.away || input.alert || input.sick?.includes(r) ? 'away' : input.agents[r].spot]);
+		go('client', pl.client ?? (input.clientInOffice && !input.alert ? CLIENT_TABLE : DOOR_OUT));
 		if (input.reducedMotion) for (const k of Object.keys(this.pos) as SpriteId[]) { const c = this.pos[k]; c.gx = c.tx; c.gy = c.ty; c.path = undefined; c.wait = 0; }
 	}
 
@@ -322,6 +403,8 @@ export class Office {
 
 	/** Чи є куди тягнути камеру: кімната більша за видиму частину сцени. */
 	get movable(): boolean {
+		// Не наближено — кімната стоїть у рамі, навіть якщо кут карниза сховався за край.
+		if (!this.view.fill && this.zoom === 1) return false;
 		const visH = Math.max(140, this.H - this.view.reserve);
 		return SCENE_W * this.S > this.W + 0.5 || SCENE_H * this.S > visH + 0.5;
 	}
@@ -343,15 +426,25 @@ export class Office {
 		const visH = Math.max(140, h - this.view.reserve);
 		const contain = Math.min(w / SCENE_W, visH / SCENE_H);
 		// На телефоні — ближче: кімната ширша за екран, люди більші, а куток з дверима чи кавою видно, якщо потягнути.
-		const base = this.view.fill ? Math.max(contain, Math.min(Math.max(visH / SCENE_H, (w * 1.4) / SCENE_W), (w * 2) / SCENE_W)) : contain;
-		const raw = base * this.zoom;
+		const step = 1 / this.DPR;
+		let base = this.view.fill ? Math.max(contain, Math.min(Math.max(visH / SCENE_H, (w * 1.4) / SCENE_W), (w * 2) / SCENE_W)) : contain;
 		// Крок — один піксель пристрою: на DPR 2 масштаб 2,5 лишається чітким.
-		this.S = raw < 1 ? raw : Math.max(1, Math.floor(raw * this.DPR) / this.DPR);
+		if (base >= 1) base = Math.max(1, Math.floor(base * this.DPR + 1e-6) / this.DPR);
+		if (!this.view.fill) {
+			// Цілий крок униз лишав до третини рами порожньою: беремо більший, якщо за край іде лише карниз.
+			const next = base < 1 ? 1 : base + step;
+			if (ROOM_W * next <= w * CROP && ROOM_H * next <= visH * CROP) base = next;
+		}
+		const raw = this.zoom === 1 ? base : Math.min(base * this.zoom, Math.max(base, contain * ZOOM_MAX));
+		this.S = raw < 1 ? raw : Math.max(1, Math.floor(raw * this.DPR + 1e-6) / this.DPR);
 		const aw = SCENE_W * this.S, ah = SCENE_H * this.S;
-		const cx = (w - aw) / 2, cy = (visH - ah) / 2;
+		const cx = (w - aw) / 2;
+		// не влазить у висоту — ховається стеля, а не підлога з людьми
+		const cy = (visH - ah) / 2 - (this.view.fill ? 0 : Math.max(0, (ROOM_H * this.S - visH) / 2));
+		const free = this.view.fill || this.zoom > 1;
 		// Камера не відʼїжджає за край кімнати.
-		this.pan.x = aw > w ? Math.min(-cx, Math.max(w - aw - cx, this.pan.x)) : 0;
-		this.pan.y = ah > visH ? Math.min(-cy, Math.max(visH - ah - cy, this.pan.y)) : 0;
+		this.pan.x = free && aw > w ? Math.min(-cx, Math.max(w - aw - cx, this.pan.x)) : 0;
+		this.pan.y = free && ah > visH ? Math.min(-cy, Math.max(visH - ah - cy, this.pan.y)) : 0;
 		// Зсув теж кратний пікселю пристрою — арт не розмивається на DPR 1,5 і не «пливе» при наближенні.
 		this.TX = Math.round((cx + this.pan.x) * this.DPR) / this.DPR;
 		this.TY = Math.round((cy + this.pan.y) * this.DPR) / this.DPR;
@@ -366,9 +459,22 @@ export class Office {
 			return { x: this.TX + p.x * this.S, y: this.TY + (p.y - 10) * this.S };
 		}
 		const k: SpriteId = who === 'client' ? 'client' : who;
-		if (k === 'client' && !this.input.clientInOffice) return null;
+		if (doorVis(this.pos[k]) < 0.3) return null;
 		const p = this.feet(k);
 		return { x: this.TX + p.x * this.S, y: this.TY + (p.y - SPRITE_H - 6) * this.S };
+	}
+
+	private get clientAngry() { return this.input.speaking.includes('client') && (this.input.clientMood ?? 0) < 60; }
+
+	/** Кого видно в кімнаті й де саме (CSS-пікселі) — щоб бабли нікого не затуляли. */
+	people(): { who: SpriteId; box: Rect }[] {
+		const out: { who: SpriteId; box: Rect }[] = [];
+		for (const who of Object.keys(this.pos) as SpriteId[]) {
+			if (doorVis(this.pos[who]) < 0.3) continue;
+			const p = this.feet(who), X = (x: number) => this.TX + x * this.S, Y = (y: number) => this.TY + y * this.S;
+			out.push({ who, box: { l: X(p.x - 9), t: Y(p.y - SPRITE_H - 2 - (who === 'client' && this.clientAngry ? 13 : 0)), r: X(p.x + 9), b: Y(p.y + 2) } });
+		}
+		return out;
 	}
 
 	/** Полотно арту з одним кадром для заданого стану (без анімації) — для поляроїдів меню. */
@@ -381,9 +487,13 @@ export class Office {
 		return o.art;
 	}
 
-	/** Предмет під курсором: кавоварка, коробка піци на столі, двері. */
+	/** Предмет під курсором: кіт, кавоварка, коробка піци на столі, двері. */
 	thing(x: number, y: number): Thing | null {
 		const ax = (x - this.TX) / this.S, ay = (y - this.TY) / this.S;
+		if (this.input.cat && !this.input.still) {
+			const c = this.catBox();
+			if (ax >= c.l && ax <= c.r && ay >= c.t && ay <= c.b) return 'cat';
+		}
 		const inBox = (pts: P[]) => ax >= Math.min(...pts.map((p) => p.x)) && ax <= Math.max(...pts.map((p) => p.x)) && ay >= Math.min(...pts.map((p) => p.y)) && ay <= Math.max(...pts.map((p) => p.y));
 		if (inBox([at(6.5, 3.9, 34), at(7.9, 3.9, 34), at(7.9, 4.95, 0), at(6.5, 4.95, 0)])) return 'coffee';
 		if (inBox([at(3.3, 4.05, 22), at(4.1, 4.05, 22), at(4.1, 4.85, 14), at(3.3, 4.85, 14)])) return 'pizza';
@@ -409,6 +519,12 @@ export class Office {
 		return null;
 	}
 
+	/** Сонні ледве переставляють ноги; на вихідний і в укриття всі йдуть як слід. */
+	private pace(): number {
+		if (this.input.alert) return 2.8;
+		return this.input.vibe === 'tired' && !this.input.away ? 1.7 : 2.2;
+	}
+
 	private loop = (now: number) => {
 		if (this.hidden) return;
 		const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
@@ -420,7 +536,7 @@ export class Office {
 			// за дверима чекає, поки двері відчиняться: спершу двері, потім людина
 			if (c.gx < 0.05 && c.tx >= 0 && this.door < 0.8) continue;
 			// іде по шляху в обхід меблів: точка за точкою; залишок кроку переходить на наступний відрізок — без зупинки на поворотах
-			let left = 2.2 * dt;
+			let left = this.pace() * dt;
 			while (left > 0) {
 				const wp = c.path?.[0] ?? { gx: c.tx, gy: c.ty };
 				const dx = wp.gx - c.gx, dy = wp.gy - c.gy;
@@ -429,8 +545,11 @@ export class Office {
 				c.gx = wp.gx; c.gy = wp.gy; c.walk = (c.walk ?? 0) + d; left -= d;
 				if (!c.path?.length) break;
 				c.path.shift();
+				// клієнт на порозі зупиняється й оглядає кімнату, а команда — його
+				if (c.enter) { c.enter = false; c.wait = 0.8; this.noticeAt = this.t; break; }
 			}
 		}
+		if (this.input.cat) this.catLive(dt);
 		// двері: відчиняються за 0,3 с, стоять ще 0,4 с після останнього, зачиняються за 0,45 с
 		this.doorHold = this.doorWanted() ? 0.4 : Math.max(0, this.doorHold - dt);
 		this.door = this.doorHold > 0 ? Math.min(1, this.door + dt / 0.3) : Math.max(0, this.door - dt / 0.45);
@@ -539,8 +658,12 @@ export class Office {
 			const keep = this.o;
 			this.o = this.bg.getContext('2d')!;
 			this.shadow();
+			// панелі, карниз і смуги шпалер малюються кроками й вилазили за край стіни
+			this.o.save();
+			this.inRoom();
 			this.walls();
 			this.floor();
+			this.o.restore();
 			this.o = keep;
 		}
 		o.drawImage(this.bg, 0, 0);
@@ -550,7 +673,7 @@ export class Office {
 		this.garland(night);
 		this.objects();
 		this.pendant(night);
-		if (night > 0) this.nightTint(night);
+		if (night > 0 || this.dark) this.nightTint(night);
 		if (this.input.still?.party) this.confetti();
 		this.grade(night);
 
@@ -709,7 +832,8 @@ export class Office {
 			this.qR(d, d + w, top - 1, top, nearTop);
 			for (let y = h1 + 2; y < top - 2; y += 3)
 				for (let x = d + 0.05; x < d + w - 0.03; x += 0.07) {
-					const lit = hash(Math.round(x * 100), y + i * 7) > (night ? 0.45 : 0.7);
+					// відключення — у всьому районі: вікна навпроти теж темні
+					const lit = !this.input.blackout && hash(Math.round(x * 100), y + i * 7) > (night ? 0.45 : 0.7);
 					const p = wR(x, y);
 					this.px(p.x, p.y - 1, 1, 1, night ? (lit ? '#ffd27a' : '#2a3150') : lit ? '#c8d8e6' : '#5a6e82');
 				}
@@ -785,7 +909,7 @@ export class Office {
 			this.line([wR(a, h1 - 3), wR(b, h1 - 3)], '#a85a6e');
 		}
 		this.qR(d1 - 0.6, d2 + 0.6, h2 + 9, h2 + 11, C.woodDkr);
-		for (const dd of [d1 - 0.6, d2 + 0.6]) { const p = wR(dd, h2 + 10); this.px(p.x - 1, p.y - 2, 3, 3, C.brass); }
+		for (const dd of [d1 - 0.6, d2 + 0.6]) { const p = wR(dd, h2 + 10); this.px(p.x - 1, p.y - 1, 2, 2, C.brass); }
 	}
 
 	private skyColors(): [string, string] {
@@ -805,16 +929,19 @@ export class Office {
 				const pts: P[] = [];
 				for (let k = 0; k <= 6; k++) { const u = k / 6; pts.push(f(seg + u, WH - 9 - Math.sin(u * Math.PI) * 4)); }
 				this.line(pts, '#3a2a20');
-				for (const u of [0.25, 0.5, 0.75]) bulbs.push(f(seg + u, WH - 10 - Math.sin(u * Math.PI) * 4));
+				for (const u of [0.25, 0.5, 0.75]) if (seg + u < to - 0.1) bulbs.push(f(seg + u, WH - 10 - Math.sin(u * Math.PI) * 4));
 			}
 		};
+		this.o.save();
+		this.inRoom();
 		sag(wL, 0, GH);
 		sag(wR, 0, GW);
+		this.o.restore();
 		bulbs.forEach((p, i) => {
 			const col = C.bulb[i % C.bulb.length];
-			const on = night > 0.2 ? 1 : 0.55;
+			const on = this.dark ? 0.35 : night > 0.2 ? 1 : 0.55;
 			const blink = 0.75 + 0.25 * Math.sin(this.t * 2 + i * 1.3);
-			if (night > 0.2) {
+			if (night > 0.2 && !this.dark) {
 				const g = this.o.createRadialGradient(p.x, p.y + 2, 0, p.x, p.y + 2, 7);
 				g.addColorStop(0, col.replace('#', '#') + 'aa');
 				g.addColorStop(1, col + '00');
@@ -837,6 +964,7 @@ export class Office {
 	 */
 	private lightCanvas: HTMLCanvasElement | null = null;
 	private nightTint(k: number) {
+		const dark = this.dark, up = this.up, lamp = lampAt(up);
 		if (!this.lightCanvas) {
 			this.lightCanvas = document.createElement('canvas');
 			this.lightCanvas.width = SCENE_W;
@@ -851,7 +979,8 @@ export class Office {
 		l.moveTo(room[0].x, room[0].y);
 		for (const p of room.slice(1)) l.lineTo(p.x, p.y);
 		l.closePath();
-		l.fillStyle = `rgba(18,12,44,${0.72 * k})`;
+		// без світла вдень сутінки в кутках, а біля вікна видно; вночі — трохи темніше, ніж з лампами
+		l.fillStyle = dark ? `rgba(20,24,48,${0.52 + 0.22 * k})` : `rgba(18,12,44,${0.72 * k})`;
 		l.fill();
 		// світло вирізає темряву: східці 100% → 70% → 40% → 15%, сплюснуті по-ізометричному
 		l.globalCompositeOperation = 'destination-out';
@@ -863,14 +992,24 @@ export class Office {
 				l.fill();
 			}
 		};
-		hole(at(3.4, 4.4, 0), 110, 1);
-		hole(at(3.4, 4.4, 15), 60, 0.8);
-		hole(at(0.5, 3.4, 10), 80, 0.9);
-		for (const r of ROLES) { const d = DESKS[r]; hole(at(d.gx + 0.8, d.gy + 1.1, DESK_H), 42, 0.55); }
-		hole(at(6.9, 4.4, 20), 34, 0.4);
-		hole(at(2.3, 0.4, 50), 40, 0.25); // місячне світло з вікна
+		if (dark) {
+			// лише вікно: вдень — широка пляма денного світла, вночі — місяць
+			const day = 1 - k;
+			hole(at(2.3, 0.2, 48), 74, 0.35 + 0.65 * day);
+			hole(at(2.7, 1.9, 0), 120, 0.3 + 0.6 * day);
+			hole(at(3.3, 2.9, 0), 70, 0.15 + 0.35 * day);
+		} else {
+			hole(at(3.4, 4.4, 0), 110, 1);
+			hole(at(3.4, 4.4, 15), 60, 0.8);
+			hole(at(lamp.gx + 0.15, lamp.gy + 0.15, 10), 80, 0.9);
+			if (up.includes('plants')) hole(at(LAMP2.gx + 0.1, LAMP2.gy + 0.4, 14), 78, 0.9);
+			for (const r of ROLES) { const d = DESKS[r]; hole(at(d.gx + 0.8, d.gy + 1.1, DESK_H), 42, 0.55); }
+			hole(at(6.9, 4.4, 20), 34, 0.4);
+			hole(at(2.3, 0.4, 50), 40, 0.25); // місячне світло з вікна
+		}
 		l.globalCompositeOperation = 'source-over';
 		this.o.drawImage(lc, 0, 0);
+		if (dark) return;
 		// теплий відтінок біля ламп і холодний біля екранів
 		const o = this.o;
 		o.globalCompositeOperation = 'lighter';
@@ -884,7 +1023,8 @@ export class Office {
 		};
 		glow(at(3.4, 4.4, 15), 80, 0.3);
 		glow(at(3.4, 4.4, 36), 20, 0.45, '255,210,140');
-		glow(at(0.35, 3.25, 34), 55, 0.35);
+		glow(at(lamp.gx, lamp.gy, 34), 55, 0.35);
+		if (up.includes('plants')) glow(at(LAMP2.gx, LAMP2.gy, 34), 50, 0.32);
 		for (const r of ROLES) { const d = DESKS[r]; glow(at(d.gx + 0.7, d.gy + 0.3, DESK_H + 6), 22, 0.3, '120,230,190'); }
 		glow(at(6.8, 4.3, 30), 22, 0.18, '255,190,120');
 		o.globalCompositeOperation = 'source-over';
@@ -897,7 +1037,16 @@ export class Office {
 		this.poly([{ x: p.x - 9, y: p.y }, { x: p.x + 9, y: p.y }, { x: p.x + 4, y: p.y - 7 }, { x: p.x - 4, y: p.y - 7 }], '#2f5a4a');
 		this.poly([{ x: p.x - 9, y: p.y }, { x: p.x + 9, y: p.y }, { x: p.x + 7, y: p.y - 2 }, { x: p.x - 7, y: p.y - 2 }], '#3f7a64');
 		this.line([{ x: p.x - 9, y: p.y }, { x: p.x + 9, y: p.y }, { x: p.x + 4, y: p.y - 7 }, { x: p.x - 4, y: p.y - 7 }], C.ink, 1, true);
-		this.px(p.x - 3, p.y + 1, 7, 2, night > 0.2 ? '#ffe7a8' : '#d8c08a');
+		this.px(p.x - 3, p.y + 1, 7, 2, this.dark ? '#8d8672' : night > 0.2 ? '#ffe7a8' : '#d8c08a');
+	}
+
+	private inRoom() {
+		const o = this.o, r = this.room();
+		o.beginPath();
+		o.moveTo(r[0].x, r[0].y);
+		for (const p of r.slice(1)) o.lineTo(p.x, p.y);
+		o.closePath();
+		o.clip();
 	}
 
 	/** Теплий колірний тон Stardew і мʼяка віньєтка. */
@@ -967,6 +1116,9 @@ export class Office {
 		this.line([cc, { x: cc.x + Math.sin(mn) * 3.5, y: cc.y - Math.cos(mn) * 3.5 }], '#3a2a20');
 		this.line([cc, { x: cc.x + Math.sin(hr) * 2.2, y: cc.y - Math.cos(hr) * 2.2 }], '#c8463a');
 		this.patron(3.4, 4.3, 38, 68);
+		if (this.up.includes('plants')) {
+			this.hangingPlant(wR(4.22, 60), 26);
+		}
 	}
 
 	/** Прапор України: повішений за два кути, провисає й хвилюється, не рівний прямокутник. */
@@ -1102,10 +1254,22 @@ export class Office {
 		const add = (depth: number, fn: () => void) => list.push({ depth, fn });
 		add(0.6, () => this.bigPlant(0.4, 0.4, 1.1));
 		add(GW - 0.1, () => this.bigPlant(GW - 0.45, 0.4, 0.9));
-		add(0.15 + 3.6 + 0.8 + 0.8, () => this.armchair(0.15, 3.6));
-		// ближній підлокітник поверх того, хто сидить у кріслі
-		add(ARMCHAIR.gx + ARMCHAIR.gy + 1.35, () => this.box(0.31, 4.24, 0.64, 0.16, 15, C.sofaLt, C.sofa, C.sofaDk));
-		add(0.35 + 3.25 + 0.2, () => this.floorLamp(0.35, 3.25));
+		const up = this.up, lamp = lampAt(up), sofa = up.includes('sofa');
+		if (sofa) add(SOFA.gx + 0.8 + SOFA.gy, () => this.sofa());
+		else add(0.15 + 3.6 + 0.8 + 0.8, () => this.armchair(0.15, 3.6));
+		// ближній підлокітник поверх того, хто сидить
+		const seated = ROLES.some((r) => Math.hypot(this.pos[r].gx - ARMCHAIR.gx, this.pos[r].gy - ARMCHAIR.gy) < 0.05);
+		if (!sofa) add(ARMCHAIR.gx + ARMCHAIR.gy + 1.35, () => this.box(0.31, 4.24, 0.64, 0.16, 15, C.sofaLt, C.sofa, C.sofaDk));
+		else if (seated) add(ARMCHAIR.gx + ARMCHAIR.gy + 1.35, () => this.sofaArm(SOFA.gy + SOFA.d - 0.16));
+		add(lamp.gx + lamp.gy + 0.2, () => this.floorLamp(lamp.gx, lamp.gy));
+		if (up.includes('plants')) {
+			add(LAMP2.gx + LAMP2.gy + 0.2, () => this.floorLamp(LAMP2.gx, LAMP2.gy, '#9fd6c4', '#5f9f92'));
+			add(PLANTS[0].gx + PLANTS[0].gy, () => this.palm(PLANTS[0].gx, PLANTS[0].gy));
+			add(PLANTS[1].gx + PLANTS[1].gy, () => this.snakePlant(PLANTS[1].gx, PLANTS[1].gy));
+		}
+		if (up.includes('generator')) add(PAD_OUT.gx + PAD_OUT.gy + 1, () => this.generator());
+		const cat = this.catAt();
+		if (cat) add(cat.depth, () => this.drawCat(cat));
 		for (const r of ROLES) {
 			const d = DESKS[r], sp = SPOTS[r].desk;
 			// Порядок: стіл → сидіння → людина → спинка крісла (вона між нами й людиною).
@@ -1119,12 +1283,11 @@ export class Office {
 			if (vis <= 0) continue;
 			// у кріслі біля вікна людина сидить поверх сидіння
 			const inArmchair = k !== 'client' && Math.hypot(c.gx - ARMCHAIR.gx, c.gy - ARMCHAIR.gy) < 0.05;
-			add(c.gx + c.gy + (inArmchair ? 1.3 : 0), () => this.sprite(k, vis));
+			add(c.gx + c.gy + (inArmchair ? (sofa ? 0.5 : 1.3) : 0), () => this.sprite(k, vis));
 		}
 		// Глибина столу — по його центру: хто стоїть спереду (клієнт, дизайнер), малюється поверх, хто ззаду — під ним.
 		add(2.2 + 3.6 + 1.2 + 0.8, () => this.meetingTable(2.2, 3.6));
 		add(6.5 + 3.9 + 1.4 + 1.05, () => this.coffeeCorner(6.5, 3.9));
-		// кіт під столом прибраний: перемалюємо, коли буде нормальний спрайт
 		add(7.4 + 2.6, () => { this.shadowUnder(7.3, 2.35, 0.62, 0.62); this.box(7.3, 2.35, 0.62, 0.62, 13, '#d9b98c', '#b4936a', '#a17f58'); this.qH(7.3, 2.62, 7.92, 2.7, 13, '#c8a26a'); });
 		list.sort((a, b) => a.depth - b.depth).forEach((o) => o.fn());
 		if (this.input.gptFor) this.gptHologram(this.input.gptFor);
@@ -1203,7 +1366,7 @@ export class Office {
 		this.qFace(gx + 0.01, gx + w - 0.01, gy, h + 1, h + 10, '#b9c0c9');
 		this.qFace(gx + 0.04, gx + w - 0.04, gy, h + 2, h + 9, glow ? '#1f8f7a' : '#26323a');
 		const on = glow ? C.gpt : C.screenOn;
-		for (let i = 0; i < 3; i++) this.qFace(gx + 0.07, gx + 0.07 + 0.1 + ((i * 7) % 4) * 0.04, gy, h + 7 - i * 1.6, h + 7.7 - i * 1.6, on);
+		if (!this.dark) for (let i = 0; i < 3; i++) this.qFace(gx + 0.07, gx + 0.07 + 0.1 + ((i * 7) % 4) * 0.04, gy, h + 7 - i * 1.6, h + 7.7 - i * 1.6, on);
 		this.line([at(gx + 0.01, gy, h + 1), at(gx + w - 0.01, gy, h + 1), at(gx + w - 0.01, gy, h + 10), at(gx + 0.01, gy, h + 10)], C.ink, 1, true);
 		// основа з клавіатурою
 		this.qH(gx, gy, gx + w, gy + d, h + 1, '#c9ced6');
@@ -1217,8 +1380,8 @@ export class Office {
 		this.qH(gx + 0.2, gy + 0.04, gx + 0.4, gy + 0.2, h + 0.6, '#3a3f46');
 		this.qFace(gx + 0.27, gx + 0.33, gy + 0.12, h, h + 6, '#2c3036');
 		this.qFace(gx, gx + w, gy + 0.12, h + 5, h + 18, '#2c3036');
-		this.qFace(gx + 0.03, gx + w - 0.03, gy + 0.12, h + 6, h + 17, glow ? '#1f8f7a' : '#f2ead8');
-		if (!glow) {
+		this.qFace(gx + 0.03, gx + w - 0.03, gy + 0.12, h + 6, h + 17, this.dark ? '#1a1d24' : glow ? '#1f8f7a' : '#f2ead8');
+		if (!glow && !this.dark) {
 			this.qFace(gx + 0.08, gx + 0.3, gy + 0.12, h + 9, h + 15, '#d98a63');
 			this.qFace(gx + 0.34, gx + 0.54, gy + 0.12, h + 13, h + 15, '#2b2420');
 			this.qFace(gx + 0.34, gx + 0.5, gy + 0.12, h + 10, h + 11, '#9aa1ab');
@@ -1282,13 +1445,121 @@ export class Office {
 		for (let k = gy + 0.22; k < gy + 0.6; k += 0.1) this.qH(gx + 0.4, k, gx + 0.7, k + 0.03, 10.7, '#c8463a');
 	}
 
-	private floorLamp(gx: number, gy: number) {
+	/** Диван на трьох уздовж лівої стіни: бірюзовий, з двома подушками. */
+	private sofa() {
+		const { gx, gy, d } = SOFA, K = { top: '#3f9a94', lt: '#5cb8b0', side: '#2c7470', dk: '#1f5855' };
+		this.shadowUnder(gx, gy, 0.8, d);
+		this.box(gx, gy, 0.8, d, 9, K.top, K.dk, K.side, false);
+		this.box(gx, gy, 0.18, d, 23, K.lt, K.side, K.dk);
+		this.sofaArm(gy);
+		// три сидіння: шви й світлий кант
+		const a = gy + 0.16, seat = (d - 0.32) / 3;
+		for (let i = 0; i < 3; i++) {
+			const y1 = a + i * seat + 0.02, y2 = a + (i + 1) * seat - 0.02;
+			this.boxAt(gx + 0.2, y1, 0.58, y2 - y1, 8, 11, K.lt, K.side, K.side, '#86d2ca', K.dk);
+		}
+		// ґудзики на спинці
+		for (let i = 0; i < 3; i++) { const p = at(gx + 0.18, a + (i + 0.5) * seat, 18); this.px(p.x, p.y, 1, 1, K.dk); }
+		// подушки в дальньому кутку й біля ближнього підлокітника
+		const pillow = (py: number, col: string, hi: string) => {
+			const p = at(gx + 0.32, py, 11);
+			this.px(p.x - 4, p.y - 8, 8, 8, '#2a2a34'); this.px(p.x - 3, p.y - 7, 6, 6, col); this.px(p.x - 3, p.y - 7, 6, 1, hi); this.px(p.x - 1, p.y - 5, 2, 2, hi);
+		};
+		pillow(gy + 0.3, '#f0b84a', '#ffd98a');
+		this.sofaArm(gy + d - 0.16);
+	}
+	private sofaArm(gy: number) {
+		this.box(SOFA.gx + 0.18, gy, 0.62, 0.16, 16, '#5cb8b0', '#2c7470', '#1f5855');
+	}
+
+	/** Пальма: тонкі стебла з горщика й дугасте перисте листя. */
+	private palm(gx: number, gy: number) {
+		const p = s(gx, gy);
+		this.poly([{ x: p.x, y: p.y + 3 }, { x: p.x + 9, y: p.y - 1 }, { x: p.x, y: p.y - 5 }, { x: p.x - 9, y: p.y - 1 }], 'rgba(60,30,15,.22)');
+		// [куди гнеться, висота злому, як низько звисає кінчик, тон]
+		const fronds = [[-12, 17, 7, 0], [12, 16, 7, 0], [-6, 24, 3, 0], [7, 23, 4, 0], [-10, 21, 9, 1], [10, 20, 8, 1], [1, 26, 1, 1], [-7, 13, 5, 2], [8, 12, 5, 2]] as const;
+		const cells: { x: number; y: number; c: string }[] = [];
+		for (const [dx, h, drop, tone] of fronds) {
+			const n = 16, col = tone === 0 ? C.leafDk : tone === 1 ? C.leaf : '#6fb857', hi = tone === 0 ? C.leaf : C.leafLt;
+			for (let i = 0; i <= n; i++) {
+				const u = i / n, v = 1 - u;
+				// крива: з горщика вгору, злам і дуга донизу
+				const x = Math.round(p.x + 2 * u * v * dx * 0.15 + u * u * dx), y = Math.round(p.y - 8 - (2 * u * v * h * 1.25 + u * u * (h - drop)));
+				cells.push({ x, y, c: u < 0.4 ? C.leafDk : hi });
+				if (u >= 0.4 && u < 0.97) {
+					const w = u > 0.85 ? 1 : 2;
+					for (let k = 1; k <= w; k++) { cells.push({ x: x + (i % 2 ? 0 : Math.sign(dx)), y: y + k, c: col }); if (i % 2) cells.push({ x, y: y - (k > 1 ? 0 : 1), c: col }); }
+				}
+			}
+		}
+		for (const q of cells) this.px(q.x - 1, q.y, 3, 1, C.leafInk);
+		for (const q of cells) this.px(q.x, q.y - 1, 1, 3, C.leafInk);
+		for (const q of cells) this.px(q.x, q.y, 1, 1, q.c);
+		this.px(p.x - 6, p.y - 9, 12, 10, C.ink); this.px(p.x - 5, p.y - 8, 10, 8, '#e6ebf2'); this.px(p.x + 2, p.y - 8, 3, 8, '#bcc6d6'); this.px(p.x - 5, p.y - 5, 10, 1, '#5a8fd8');
+	}
+
+	/** Сансевієрія: прямі смугасті леза. */
+	private snakePlant(gx: number, gy: number) {
+		const p = s(gx, gy);
+		this.poly([{ x: p.x, y: p.y + 3 }, { x: p.x + 8, y: p.y - 1 }, { x: p.x, y: p.y - 5 }, { x: p.x - 8, y: p.y - 1 }], 'rgba(60,30,15,.22)');
+		for (const [dx, h, lean] of [[-4, 13, -1], [4, 14, 1], [-1, 20, 0], [2, 17, 0]] as const) {
+			for (let i = 0; i < h; i++) {
+				const w = i > h - 4 ? 1 : 3, x = p.x + dx + Math.round((lean * i) / 6) + (w === 1 ? 1 : 0), y = p.y - 7 - i;
+				this.px(x - 1, y, w + 2, 1, C.leafInk);
+				this.px(x, y, w, 1, i % 4 === 1 ? C.leafLt : C.leaf);
+				if (w > 1) this.px(x + 2, y, 1, 1, C.leafDk);
+			}
+		}
+		this.px(p.x - 6, p.y - 8, 12, 9, C.ink); this.px(p.x - 5, p.y - 7, 10, 7, '#e07a5a'); this.px(p.x + 2, p.y - 7, 3, 7, '#b85a40'); this.px(p.x - 5, p.y - 7, 10, 1, '#f5a688');
+	}
+
+	/** Кашпо на стіні з довгими пагонами. */
+	private hangingPlant(p: P, len: number) {
+		this.px(p.x - 5, p.y - 5, 10, 6, C.ink); this.px(p.x - 4, p.y - 4, 8, 4, '#e6ebf2'); this.px(p.x + 2, p.y - 4, 2, 4, '#bcc6d6');
+		for (const [dx, dy] of [[-6, -7], [-3, -9], [0, -8], [3, -9], [5, -7]]) { this.px(p.x + dx - 1, p.y + dy - 1, 4, 4, C.leafInk); this.px(p.x + dx, p.y + dy, 2, 2, dx % 2 ? C.leafLt : C.leaf); }
+		for (const [dx, k] of [[-6, 1], [-2, 0.6], [3, 0.8], [6, 0.5]] as const) for (let i = 0; i < len * k; i += 3) {
+			const x = p.x + dx + (Math.floor(i / 3) % 2), y = p.y - 3 + i;
+			this.px(x, y, 1, 3, C.leafDk); this.px(x - 1, y + 1, 2, 2, i % 2 ? C.leaf : C.leafLt); this.px(x + 1, y, 1, 2, C.leafDk);
+		}
+	}
+
+	/** Генератор на металевому майданчику за правим краєм: червона рама, бак, вихлоп — надвір, кабель — у кімнату. */
+	private generator() {
+		const { gx, gy, w, d } = PAD_OUT, run = !!this.input.blackout;
+		// майданчик і кронштейни
+		this.box(gx - 0.04, gy, w, d, 0, '#8e9aa6', '#5f6a75', '#5f6a75', false);
+		this.qSide(gx + w - 0.04, gy, gy + d, -3, 0, '#4c5560'); this.qFace(gx - 0.04, gx + w - 0.04, gy + d, -3, 0, '#5f6a75');
+		for (let k = 0.1; k < d; k += 0.14) this.line([at(gx, gy + k, 0), at(gx + w - 0.08, gy + k, 0)], '#6f7b88');
+		this.line([at(gx - 0.04, gy, 0), at(gx + w - 0.04, gy, 0), at(gx + w - 0.04, gy, -3), at(gx + w - 0.04, gy + d, -3), at(gx - 0.04, gy + d, -3), at(gx - 0.04, gy + d, 0)], '#1f2530', 1, true);
+		// корпус трохи тремтить, коли працює
+		const j = run && Math.floor(this.t * 14) % 2 ? 0.4 : 0;
+		const x = gx + 0.08, y = gy + 0.2, z = 1 + j;
+		this.boxAt(x, y, 0.38, 0.66, z, z + 9, '#4a4f5c', '#2c303b', '#3a3f4b', '#7f8797', '#14161d');
+		this.boxAt(x, y, 0.38, 0.66, z + 9, z + 14, '#e8503e', '#a82e24', '#c73a2e', '#ff9a86', '#14161d');
+		// рамка, бак з кришкою
+		const cap = at(x + 0.19, y + 0.2, z + 14); this.px(cap.x - 2, cap.y - 2, 4, 2, '#14161d'); this.px(cap.x - 1, cap.y - 2, 2, 1, '#9aa3b2');
+		// панель: розетка й лампочка
+		const pn = at(x + 0.38, y + 0.33, z + 5); this.px(pn.x - 5, pn.y - 2, 10, 6, '#14161d'); this.px(pn.x - 4, pn.y - 1, 3, 3, '#c9ced6'); this.px(pn.x - 3, pn.y, 1, 1, '#14161d');
+		const on = run ? Math.sin(this.t * 6) > -0.4 : false;
+		this.px(pn.x + 1, pn.y, 2, 2, on ? '#8cff7a' : run ? '#2f7a34' : '#6a2a26');
+		if (on) { this.o.globalAlpha = 0.35; this.px(pn.x, pn.y - 1, 4, 4, '#8cff7a'); this.o.globalAlpha = 1; }
+		// кабель під стіну
+		this.line([at(x, y + 0.5, z + 2), at(gx - 0.1, y + 0.56, 0), at(7.7, y + 0.7, 0.5)], '#14161d');
+		if (run) for (let i = 0; i < 3; i++) {
+			const ph = (this.t * 0.6 + i / 3) % 1, e = at(x + 0.3, y, z + 6 + ph * 16);
+			this.o.globalAlpha = (1 - ph) * 0.45;
+			this.px(e.x + 2 + ph * 6, e.y, 2 + ph * 2, 2 + ph * 2, '#c9ced6');
+		}
+		this.o.globalAlpha = 1;
+	}
+
+	private floorLamp(gx: number, gy: number, shade = '#f2d69a', rim = '#d9b06a') {
 		const p = s(gx, gy);
 		this.px(p.x - 3, p.y - 1, 6, 2, C.woodDkr);
 		this.px(p.x, p.y - 30, 1, 29, C.woodDkr);
-		this.poly([{ x: p.x - 6, y: p.y - 30 }, { x: p.x + 6, y: p.y - 30 }, { x: p.x + 4, y: p.y - 38 }, { x: p.x - 4, y: p.y - 38 }], '#f2d69a');
+		this.poly([{ x: p.x - 6, y: p.y - 30 }, { x: p.x + 6, y: p.y - 30 }, { x: p.x + 4, y: p.y - 38 }, { x: p.x - 4, y: p.y - 38 }], shade);
 		this.line([{ x: p.x - 6, y: p.y - 30 }, { x: p.x + 6, y: p.y - 30 }, { x: p.x + 4, y: p.y - 38 }, { x: p.x - 4, y: p.y - 38 }], C.ink, 1, true);
-		this.px(p.x - 5, p.y - 31, 10, 1, '#d9b06a');
+		this.px(p.x - 5, p.y - 31, 10, 1, rim);
 	}
 
 	private meetingTable(gx: number, gy: number) {
@@ -1354,6 +1625,16 @@ export class Office {
 			const k = at(gx + (a > 0.5 ? a + 0.08 : b - 0.08), gy + 1.05, 10); this.px(k.x, k.y, 1, 2, C.brass);
 		}
 		this.qH(gx + 0.04, gy + 0.04, gx + 1.36, gy + 1.01, CH + 0.5, '#e8dcc0');
+		if (this.up.includes('coffee')) this.espresso(gx + 0.1, gy + 0.2, CH);
+		else this.dripMachine(gx, gy, CH);
+		// банки з кавою й печивом
+		const j = at(gx + 1.05, gy + 0.3, CH);
+		this.px(j.x - 2, j.y - 7, 5, 7, '#e8e0cc'); this.px(j.x - 2, j.y - 8, 5, 2, '#a86a3a'); this.px(j.x - 1, j.y - 5, 3, 3, '#6b4226');
+		this.mug(gx + 1.2, gy + 0.74, CH + 0.5);
+		this.bigPlant(gx + 0.26, gy + 1.42, 0.7);
+	}
+
+	private dripMachine(gx: number, gy: number, CH: number) {
 		// крапельна кавоварка: сланцевий корпус зі світлими гранями, бак позаду, головка над колбою
 		const mx = gx + 0.16, my = gy + 0.18, mw = 0.46, md = 0.46, z = CH;
 		const K = { top: '#5d5776', right: '#26223a', front: '#3a3553', hi: '#a19cbd', ink: '#141222' };
@@ -1388,23 +1669,175 @@ export class Office {
 			this.px(p.x + Math.sin(ph * 7 + i * 1.7) * 2 - 1, p.y, 2, 2, '#ffffff');
 		}
 		this.o.globalAlpha = 1;
-		// банки з кавою й печивом
-		const j = at(gx + 1.05, gy + 0.3, CH);
-		this.px(j.x - 2, j.y - 7, 5, 7, '#e8e0cc'); this.px(j.x - 2, j.y - 8, 5, 2, '#a86a3a'); this.px(j.x - 1, j.y - 5, 3, 3, '#6b4226');
-		this.mug(gx + 1.2, gy + 0.74, CH + 0.5);
-		this.bigPlant(gx + 0.26, gy + 1.42, 0.7);
 	}
 
-	/** Рудий кіт клубочком, прокидається, коли в офісі клієнт. */
-	private cat(gx: number, gy: number) {
-		const p = s(gx, gy);
-		const awake = this.input.clientInOffice;
-		const br = Math.round(Math.sin(this.t * 2.2) * 0.6);
-		const pal: Record<string, string> = { o: '#7a3a18', O: '#f0a050', e: awake ? '#3a8a3a' : '#5a2a10', n: '#e07a8a', t: '#c87030' };
-		const x0 = Math.round(p.x - 7), y0 = Math.round(p.y - 9) + br;
-		this.poly([{ x: p.x - 9, y: p.y }, { x: p.x + 9, y: p.y }, { x: p.x + 6, y: p.y + 2 }, { x: p.x - 6, y: p.y + 2 }], 'rgba(60,30,15,.25)');
-		CAT.forEach((row, ry) => { for (let rx = 0; rx < row.length; rx++) { const col = pal[row[rx]]; if (col) this.px(x0 + rx, y0 + ry, 1, 1, col); } });
-		if (awake && Math.floor(this.t * 3) % 2) this.px(x0 + 13, y0 + 5, 2, 1, '#f0a050');
+	/** Ріжкова кавоварка: хромований корпус з червоним боком, два ріжки, чашки зверху гріються. */
+	private espresso(mx: number, my: number, z: number) {
+		const K = { top: '#dfe6ee', right: '#8b97a6', front: '#b9c4d0', hi: '#ffffff', ink: '#1b1f2a' };
+		const R = { top: '#e8503e', right: '#a82e24', front: '#cf3f32', hi: '#ff9a86' };
+		const w = 0.78, d = 0.5;
+		this.boxAt(mx, my, w, d, z, z + 4, K.top, K.right, K.front, K.hi, K.ink);
+		for (let i = 0; i < 6; i++) { const q = at(mx + 0.1 + i * 0.12, my + 0.42, z + 4); this.px(q.x, q.y, 2, 1, '#6f7b88'); }
+		this.boxAt(mx, my, w, 0.22, z + 4, z + 17, R.top, R.right, R.front, R.hi, K.ink);
+		this.boxAt(mx, my, w, 0.42, z + 17, z + 25, K.top, K.right, K.front, K.hi, K.ink);
+		this.qFace(mx + 0.03, mx + w - 0.03, my + 0.42, z + 18, z + 20, R.front);
+		// манометр і кнопки
+		const m = at(mx + 0.39, my + 0.42, z + 23); this.px(m.x - 2, m.y - 2, 5, 5, K.ink); this.px(m.x - 1, m.y - 1, 3, 3, '#ffffff'); this.px(m.x, m.y - 1, 1, 2, '#d8433a');
+		for (const [u, col] of [[0.12, '#6fd08a'], [0.66, '#ffd27a']] as const) { const q = at(mx + u, my + 0.42, z + 22.5); this.px(q.x, q.y, 2, 2, this.dark ? '#59626e' : col); }
+		const level = Math.max(0, Math.min(1, this.input.coffee ?? 0)), pouring = level > 0 && level < 1;
+		for (const u of [0.2, 0.58]) {
+			// ріжок з ручкою, під ним чашка
+			const g = at(mx + u, my + 0.36, z + 16);
+			this.px(g.x - 3, g.y, 6, 2, K.ink); this.px(g.x - 2, g.y + 2, 4, 1, '#6f7b88'); this.px(g.x - 1, g.y + 2, 2, 4, K.ink);
+			const c = at(mx + u, my + 0.38, z + 4);
+			this.px(c.x - 3, c.y - 5, 7, 5, K.ink); this.px(c.x - 2, c.y - 4, 4, 4, '#ffffff'); this.px(c.x + 2, c.y - 3, 1, 2, '#b9c2d8');
+			if (level > 0) this.px(c.x - 2, c.y - 4, 4, 1, '#4a2412');
+			if (pouring) this.px(c.x, c.y - 7 + (Math.floor(this.t * 8) % 2), 1, 3, '#4a2412');
+		}
+		// паровик збоку
+		const st = at(mx + w, my + 0.34, z + 15); this.px(st.x, st.y, 1, 9, '#6f7b88'); this.px(st.x - 1, st.y + 8, 2, 1, K.ink);
+		// чашки на решітці зверху
+		for (const [u, v] of [[0.16, 0.12], [0.36, 0.12], [0.56, 0.12], [0.26, 0.28], [0.48, 0.28]] as const) { const q = at(mx + u, my + v, z + 25); this.px(q.x - 2, q.y - 4, 5, 4, K.ink); this.px(q.x - 1, q.y - 3, 3, 3, '#ffffff'); this.px(q.x + 1, q.y - 3, 1, 3, '#cdd5e2'); }
+		for (let i = 0; i < (level > 0 ? 4 : 0); i++) {
+			const ph = (this.t * 0.6 + i * 0.25) % 1, q = at(mx + (i % 2 ? 0.2 : 0.58), my + 0.38, z + 10 + ph * 14);
+			this.o.globalAlpha = (1 - ph) * 0.6;
+			this.px(q.x + Math.sin(ph * 7 + i * 1.7) * 2 - 4, q.y, 2, 2, '#ffffff');
+		}
+		this.o.globalAlpha = 1;
+	}
+
+	/* ─────────── кіт ─────────── */
+	/** Чи вільне місце: на крісло, куди сідає або вже сидить людина, кіт не лізе. */
+	private seatTaken(): boolean {
+		return ROLES.some((r) => this.pos[r].tx === ARMCHAIR.gx && this.pos[r].ty === ARMCHAIR.gy);
+	}
+	private catSpot(): CatSpot {
+		return this.cat.waits ? CAT_WAITS : catSpots(this.up)[this.cat.spot] ?? catSpots(this.up)[0];
+	}
+	/** Кіт сам собі пан: поспав, посидів, пішов на інше місце. Випадковість — від лічильника, тож кадри повторювані. */
+	private catLive(dt: number) {
+		const c = this.cat;
+		// меблі змінились (крісло → диван): кіт опиняється на новому місці, а не в повітрі
+		const here = this.catSpot();
+		if (!c.path.length && !c.jump && (Math.abs(c.gx - here.gx) > 0.01 || Math.abs(c.gy - here.gy) > 0.01 || c.h !== (here.h ?? 0))) this.catGo(c.spot);
+		if (c.jump) {
+			const j = c.jump;
+			j.k = Math.min(1, j.k + dt / 0.42);
+			c.gx = j.from.gx + (j.to.gx - j.from.gx) * j.k;
+			c.gy = j.from.gy + (j.to.gy - j.from.gy) * j.k;
+			c.h = j.from.h + (j.to.h - j.from.h) * j.k + Math.sin(j.k * Math.PI) * 9;
+			if (j.k >= 1) { c.h = j.to.h; c.jump = null; if (!c.path.length) this.catSettle(); }
+			return;
+		}
+		if (c.path.length) {
+			let left = 1.15 * dt;
+			while (left > 0 && c.path.length) {
+				const w = c.path[0], dx = w.gx - c.gx, dy = w.gy - c.gy, d = Math.hypot(dx, dy);
+				if (Math.abs(dx - dy) > 0.02) c.left = dx - dy < 0;
+				if (d > left) { c.gx += (dx / d) * left; c.gy += (dy / d) * left; c.walk += left; break; }
+				c.gx = w.gx; c.gy = w.gy; c.walk += d; left -= d;
+				c.path.shift();
+			}
+			if (!c.path.length) {
+				const to = this.catSpot();
+				if (to.h) this.catJump({ gx: to.gx, gy: to.gy, h: to.h });
+				else this.catSettle();
+			}
+			return;
+		}
+		if (c.waits !== !!this.input.alert) { c.waits = !!this.input.alert; this.catGo(c.spot, c.waits ? CAT_WAITS : undefined); return; }
+		if (c.waits) { c.sleep = false; return; }
+		if (c.spot === CAT_ON_SEAT && this.seatTaken() && !this.up.includes('sofa')) { this.catNext(); return; }
+		// прийшов клієнт — прокидається подивитись
+		if (c.sleep && this.t - this.noticeAt < 1) { c.sleep = false; c.until = Math.max(c.until, this.t + 7); }
+		if (this.t >= c.until) this.catNext();
+	}
+	private catNext() {
+		const c = this.cat, list = catSpots(this.up);
+		// задрімав там, де сидів, або пішов далі
+		if (!c.sleep && list[c.spot]?.sleep && hash(++c.n, 5) < 0.55 && !(c.spot === CAT_ON_SEAT && this.seatTaken())) { this.catSettle(true); return; }
+		for (let i = 0; i < 6; i++) {
+			const k = Math.floor(hash(++c.n, 91) * list.length) % list.length;
+			if (k === c.spot || (k === CAT_ON_SEAT && this.seatTaken() && !this.up.includes('sofa'))) continue;
+			this.catGo(k);
+			return;
+		}
+		this.catSettle();
+	}
+	private catGo(k: number, wait?: CatSpot) {
+		const c = this.cat, old = wait || !this.cat.waits ? catSpots(this.up)[c.spot] : CAT_WAITS;
+		c.spot = k;
+		const to = this.catSpot();
+		c.sleep = false;
+		if (this.input.reducedMotion) { c.gx = to.gx; c.gy = to.gy; c.h = to.h ?? 0; c.path = []; c.jump = null; this.catSettle(); return; }
+		const ground = to.floor ?? to;
+		// з меблів спершу зістрибує
+		const from = c.h > 0 ? old?.floor ?? { gx: c.gx, gy: c.gy } : { gx: c.gx, gy: c.gy };
+		c.path = findPath(from, { gx: ground.gx, gy: ground.gy }, this.up);
+		if (c.h > 0) this.catJump({ ...from, h: 0 });
+	}
+	private catJump(to: G & { h: number }) {
+		const c = this.cat;
+		if (Math.abs(to.gx - c.gx - (to.gy - c.gy)) > 0.05) c.left = to.gx - c.gx - (to.gy - c.gy) < 0;
+		c.jump = { from: { gx: c.gx, gy: c.gy, h: c.h }, to, k: 0 };
+	}
+	private catSettle(sleep?: boolean) {
+		const c = this.cat, sp = this.catSpot(), r = hash(++c.n, 7);
+		const late = this.input.hour >= 21 || this.input.hour < 8;
+		c.sleep = !c.waits && !!sp.sleep && (sleep ?? r < (late ? 0.8 : 0.4));
+		c.left = !!sp.left;
+		c.until = this.t + (c.sleep ? 35 + r * 45 : 9 + r * 14);
+	}
+	/** Де й у якій позі малювати: null — кота в кадрі нема. */
+	private catAt(): { x: number; y: number; rows: string[]; left: boolean; depth: number; air: number } | null {
+		const st = this.input.still;
+		if (st) {
+			if (!st.cat) return null;
+			const p = at(st.cat.gx, st.cat.gy, st.cat.h ?? 0);
+			return { x: Math.round(p.x), y: Math.round(p.y), rows: CAT[st.cat.pose], left: !!st.cat.left, depth: st.cat.gx + st.cat.gy + (st.cat.h ? 1.2 : 0), air: st.cat.h ?? 0 };
+		}
+		if (!this.input.cat) return null;
+		const c = this.cat, sp = this.catSpot(), t = this.t;
+		let pose: CatPose;
+		const purr = t - this.pettedAt < 3;
+		if (c.jump) pose = 'jump';
+		else if (c.path.length) pose = (['walk1', 'walk2', 'walk3', 'walk4'] as const)[Math.floor(c.walk / 0.16) % 4];
+		else if (purr) pose = 'blink';
+		else if (c.sleep) pose = Math.sin(t * 1.7) > 0 ? 'sleep' : 'sleep2';
+		else {
+			// сидить: хвіст ворушиться, кліпає, часом умивається
+			const u = t % 11;
+			if (!c.waits && u > 6 && u < 8.6) pose = Math.floor(t * 3) % 2 ? 'lick' : 'blink';
+			else if (t % 3.7 < 0.16) pose = 'blink';
+			else pose = Math.sin(t * 2.1) > 0.55 ? 'sit2' : 'sit';
+		}
+		const p = at(c.gx, c.gy, c.h);
+		const high = c.h > 0 || c.jump;
+		return { x: Math.round(p.x), y: Math.round(p.y), rows: CAT[pose], left: c.left, depth: Math.max(c.gx + c.gy, high ? sp.depth ?? 0 : 0), air: c.jump ? c.h : 0 };
+	}
+	private catBox(): Rect {
+		const c = this.catAt()!, w = c.rows[0].length;
+		return { l: c.x - w / 2 - 2, r: c.x + w / 2 + 2, t: c.y - c.rows.length - 2, b: c.y + 3 };
+	}
+	private drawCat(c: NonNullable<ReturnType<Office['catAt']>>) {
+		const { rows } = c, w = rows[0].length, h = rows.length;
+		const x0 = c.x - Math.round(w / 2), y0 = c.y - h + 1;
+		if (!c.air) this.poly([{ x: c.x - w / 2, y: c.y + 1 }, { x: c.x, y: c.y - 2 }, { x: c.x + w / 2 + 1, y: c.y + 1 }, { x: c.x, y: c.y + 4 }], 'rgba(60,30,15,.28)');
+		const at = (x: number, y: number) => rows[y]?.[c.left ? w - 1 - x : x] ?? '.';
+		for (let y = -1; y <= h; y++) for (let x = -1; x <= w; x++) {
+			const ch = at(x, y);
+			// обводка — лише навколо силуету, як у людей
+			const col = ch !== '.' ? CAT_PALETTE[ch] : at(x - 1, y) !== '.' || at(x + 1, y) !== '.' || at(x, y - 1) !== '.' || at(x, y + 1) !== '.' ? CAT_PALETTE.outline : null;
+			if (col) this.px(x0 + x, y0 + y, 1, 1, col);
+		}
+		const purr = this.t - this.pettedAt;
+		if (this.input.still) return;
+		if (purr < 3) this.emote(EMOTE.heart, c.x, y0 - 12 - Math.round(Math.min(1, purr) * 2), '#e0414f');
+		else if (this.cat.sleep && this.t % 6 < 2.4) {
+			// «z» над сплячим: дрібні, без віконця, щоб не сперечались з емоціями людей
+			const k = Math.floor((this.t % 6) / 0.8), zx = c.x + (c.left ? -8 : 8);
+			for (let i = 0; i <= k; i++) { const x = zx + i * 3, y = y0 - 1 - i * 5; for (const [dx, dy] of [[0, 0], [1, 0], [2, 0], [1, 1], [0, 2], [1, 2], [2, 2]]) this.px(x + dx, y + dy, 1, 1, '#ffffff'); }
+		}
 	}
 
 	/* ─────────── персонажі ─────────── */
@@ -1429,6 +1862,14 @@ export class Office {
 		o.restore();
 	}
 
+	/** Сонна спина за столом: голова в плечах, а часом хилиться ще нижче — куняє. */
+	private slump(rows: string[], tired: boolean, k: SpriteId): string[] {
+		if (!tired) return rows;
+		const n = Math.sin(this.t * 0.8 + k.length * 1.9) > 0.35 ? 3 : 1;
+		const neck = 13, gap = '.'.repeat(SPRITE_W);
+		return [...Array<string>(n).fill(gap), ...rows.slice(0, neck - n + 1), ...rows.slice(neck + 1)];
+	}
+
 	private figure(k: SpriteId) {
 		const c = this.pos[k];
 		const p = this.feet(k);
@@ -1450,11 +1891,14 @@ export class Office {
 		const cs = k === 'client' ? clientSprite(this.input.client.gender, this.input.client.look) : null;
 		const pal: Record<string, string> = cs ? cs.pal : PALETTE[k];
 		// крок — від пройденої відстані, а не від годинника: ноги не ковзають і не «біжать на місці»
-		const legs = (cs ? cs.legs : LEGS[k])[moving ? Math.floor((c.walk ?? 0) / 0.36) % 2 : 0];
+		const legs = (cs ? cs.legs : LEGS[k])[moving && !c.wait ? Math.floor((c.walk ?? 0) / 0.36) % 2 : 0];
 		const blink = Math.sin(this.t * 1.1 + k.length * 2.1) > 0.985;
 		const face = cs ? cs.face : FACE[k];
 		const body = withFace(cs ? cs.body : BODY[k], face, this.expr(k, blink));
-		const rows = atDesk ? BACK[role!].slice(0, 21) : inArm ? body.slice(0, 21) : onChair ? body : body.concat(legs);
+		// клієнт на порозі — за столами обертаються
+		const turned = atDesk && this.t - this.noticeAt < 1.5;
+		const tired = this.input.vibe === 'tired' && !!role;
+		const rows = atDesk && !turned ? this.slump(BACK[role!].slice(0, 21), tired, k) : turned ? body.slice(0, 21) : inArm ? body.slice(0, 21) : onChair ? body : body.concat(legs);
 		const filled = (rx: number, ry: number) => ry >= 0 && ry < rows.length && rx >= 0 && rx < SPRITE_W && rows[ry][rx] !== '.';
 		// обводка: темний колір навколо силуету
 		// спинка офісного крісла визирає з-за плечей
@@ -1509,10 +1953,19 @@ export class Office {
 		else if (role && this.input.gptFor === role) emote = 'gpt';
 		else if (status === 'thinking') emote = 'think';
 		else if (burn >= 80) emote = 'tired';
-		else if (k === 'client' && this.input.speaking.includes('client') && (this.input.clientMood ?? 0) < 60) emote = 'angry';
-		const EMOTE_COL: Partial<Record<keyof typeof EMOTE, string>> = { gpt: C.gptDk, tired: '#5a6a88', angry: '#d8433a', heart: '#e0414f', note: '#3f4f9a', zzz: '#5a6a88', laugh: '#e0a43a' };
+		else if (k === 'client' && this.clientAngry) emote = 'angry';
+		// тривога й темрява — без жартів над головами
+		if (role && !st && emote !== 'gpt' && !this.input.alert && !this.dark) {
+			const slot = (this.t + ROLES.indexOf(role) * 3.7) % 11;
+			if (this.t - this.noticeAt < 1.5) emote = 'bang';
+			else if (tired && slot < 2.4) emote = 'zzz';
+			else if (this.input.vibe === 'fresh' && slot < 1.8) emote = 'note';
+		}
+		const EMOTE_COL: Partial<Record<keyof typeof EMOTE, string>> = { gpt: C.gptDk, tired: '#5a6a88', angry: '#d8433a', heart: '#e0414f', note: '#3f4f9a', zzz: '#5a6a88', laugh: '#e0a43a', bang: '#d8433a' };
+		// хто говорить, того і так видно за баблом: значок над головою ліз би під нього
+		if (role && !st && this.input.speaking.includes(role)) emote = null;
 		if (emote) this.emote(EMOTE[emote], p.x, y - 11 - (st?.party ? 6 : 0), EMOTE_COL[emote] ?? '#3a2a20');
-		if (burn >= 65) {
+		if (burn >= 65 && emote !== 'bang') {
 			const cy = y - 3 + Math.round(Math.sin(this.t * 1.5) * 0.8);
 			this.px(p.x + 6, cy, 6, 2, 'rgba(110,115,140,.8)');
 			this.px(p.x + 7, cy - 1, 4, 1, 'rgba(110,115,140,.8)');
@@ -1527,6 +1980,7 @@ export class Office {
 	private expr(k: SpriteId, blink: boolean): Expr {
 		const forced = this.input.still?.expr?.[k];
 		if (forced) return blink && forced !== 'sleep' && forced !== 'happy' && forced !== 'laugh' ? 'closed' : forced;
+		if (this.input.alert) return blink ? 'closed' : 'neutral';
 		const talking = this.input.speaking.includes(k === 'client' ? 'client' : k);
 		const mouth = talking && Math.floor(this.t * 5) % 2 === 0;
 		let base: Expr = 'neutral';
@@ -1535,10 +1989,11 @@ export class Office {
 			base = m === undefined ? 'neutral' : m < 40 ? 'angry' : m < 60 ? 'neutral' : 'happy';
 		} else {
 			const a = this.input.agents[k];
-			if (this.input.gptFor === k) base = 'surprised';
+			if (this.input.gptFor === k || this.t - this.noticeAt < 1.5) base = 'surprised';
 			else if (a.burnout >= 80) base = 'tired';
 			else if (a.burnout >= 65) base = 'sad';
-			else if ((a.morale ?? 50) >= 70) base = 'happy';
+			else if (this.input.vibe === 'tired') base = 'tired';
+			else if ((a.morale ?? 50) >= 70 || this.input.vibe === 'fresh') base = 'happy';
 		}
 		if (mouth) return base === 'happy' ? 'laugh' : 'talk';
 		if (blink && base !== 'happy') return 'closed';

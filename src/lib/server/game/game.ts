@@ -1,12 +1,18 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { DAY_START, DEADLINE_DAY, PIZZA_COST, PROMO_AFTER, ROLES, START_MONEY, dailyCost as costOf, type Brief, type BriefForm, type GameState, type Ledger, type Perks, type Role, type RunState, type Staff } from '$lib/types';
+import {
+	CAT_MORALE, DAY_START, DEADLINE_DAY, HP_LOSS, HP_SICK, PIZZA_COST, PLANTS_MORALE, PROMO_AFTER, REST, REST_SOFA, ROLES, ROLE_NAME, START_MONEY, UPGRADES, UPGRADE_COST, UPGRADE_NAME, VIBE_BURNOUT_EDGE, dailyCost as costOf,
+	type Brief, type BriefForm, type GameState, type Ledger, type Perks, type Role, type RunState, type Staff, type UpgradeId
+} from '$lib/types';
 import { log } from '../log';
 import { ledger, setLedger, spendLedger } from '../ledger';
+import { canSpend, canStart, noteSpend, noteStart, unNoteStart, type LimitCode } from '../limits';
 import type { ModelClient } from '../model/client';
 import type { ImageModel } from '../model/images';
 import { caseOf } from '$lib/case';
 import { customBrief, inboxFor, takenFrom } from './briefs';
+import { planFor } from './events';
+import { JOURNAL_VERSION, appendJournal, clearJournals, journalPath, pruneJournals, readJournal, type RunEntry, type RunSeed } from './journal';
 import { Run, type Models } from './run';
 
 /** Стартові баланси, які Влад назвав 04.10.2026; далі він вводить нові з консолей. */
@@ -16,8 +22,6 @@ const START_LEDGER = (): Ledger => ({
 });
 
 const START_REP = 15;
-const REST = 35;
-const REST_MORALE = 10;
 const perksFor = (day: number): Perks => ({ day, pizza: false, praised: [] });
 const junior = (): Staff => ({ grade: 'junior', done: 0, sulk: false });
 /** Похвала не працює, коли людина вже втомлена: тоді їй треба вихідний або гроші. */
@@ -27,8 +31,17 @@ const clamp = (n: number) => Math.max(0, Math.min(100, n));
 /** Витрати за день: оренда й зарплати за рівнем і грейдами. */
 export const dailyCost = (s: GameState) => costOf(s.reputation, s.team);
 
-export function newGame(): GameState {
+/** Зерно з ідентифікатора гравця: вхідні, які він побачив до першої дії, ті самі й після неї. */
+export function seedOf(player: string): number {
+	let h = 2166136261;
+	for (let i = 0; i < player.length; i++) h = Math.imul(h ^ player.charCodeAt(i), 16777619);
+	return h >>> 0;
+}
+
+/** Без зерна — вхідні лише від дня, як у старих сейвах. */
+export function newGame(seed?: number): GameState {
 	return {
+		...(seed === undefined ? {} : { seed }),
 		day: 1,
 		money: START_MONEY,
 		reputation: START_REP,
@@ -41,7 +54,7 @@ export function newGame(): GameState {
 		clock: DAY_START,
 		over: null,
 		investorOk: false,
-		inbox: inboxFor(1, START_REP),
+		inbox: inboxFor(1, START_REP, [], seed),
 		history: [],
 		activeRun: null,
 		bankrupt: false,
@@ -51,9 +64,12 @@ export function newGame(): GameState {
 
 type Listener = (s: RunState) => void;
 
+/** Старі журнали прибираємо раз на запуск сервера. */
+const pruned = new Set<string>();
+
 /**
- * Одна гра на сервер (тул Влада). Стан гри — JSON на томі; активний бриф живе в памʼяті:
- * після перезапуску сервера він губиться, гра лишається. База — наступним етапом.
+ * Гра одного гравця. Стан гри — JSON на томі; активний бриф живе в памʼяті, а поруч пишеться його журнал:
+ * після перезапуску сервера бриф відновлюється з журналу, а не вийшло — повертається у вхідні без втрат.
  */
 export class Game {
 	state: GameState;
@@ -62,13 +78,64 @@ export class Game {
 	private counter = 0;
 
 	/** dataDir — спільні архів, картинки й база; saveFile — сейв цього гравця. */
-	constructor(private o: { dataDir: string; saveFile?: string; player?: string; model: ModelClient; images: ImageModel; models: Models; paceMs?: number }) {
+	constructor(private o: { dataDir: string; saveFile?: string; player?: string; model: ModelClient; images: ImageModel; models: Models; paceMs?: number; activeRuns?: () => number }) {
 		this.state = this.load();
-		// Бриф з минулого запуску сервера не відновлюється — звільняємо слот.
-		if (this.state.activeRun) {
-			this.state.activeRun = null;
-			this.save();
+		if (!pruned.has(o.dataDir)) {
+			pruned.add(o.dataDir);
+			pruneJournals(o.dataDir);
 		}
+		clearJournals(o.dataDir, this.player, this.state.activeRun);
+		if (this.state.activeRun) this.resume(this.state.activeRun);
+	}
+
+	private get player() {
+		return this.o.player ?? 'main';
+	}
+
+	/** Бриф, на якому сервер перезапустився: той самий сценарій іде по журналу до місця, де став. */
+	private resume(id: string) {
+		const j = readJournal(journalPath(this.o.dataDir, this.player, id));
+		if (j) return this.open(id, j.start.brief, j.start.seed, j.entries).start();
+		log('error', 'replay_failed', { run: id, msg: 'журналу нема або він від іншої версії' });
+		this.giveBack();
+		this.save();
+	}
+
+	private open(id: string, brief: Brief, seed: RunSeed, replay?: RunEntry[]): Run {
+		const path = journalPath(this.o.dataDir, this.player, id);
+		if (!replay) appendJournal(path, { k: 'start', v: JOURNAL_VERSION, id, at: new Date().toISOString(), brief, seed });
+		const free = this.demo && this.imagesDemo;
+		const run = new Run(id, brief, {
+			...structuredClone(seed),
+			model: this.o.model,
+			images: this.o.images,
+			models: this.o.models,
+			dataDir: this.o.dataDir,
+			paceMs: this.o.paceMs ?? 0,
+			journal: (e) => appendJournal(path, e),
+			replay,
+			canSpend: () => (free ? null : (canSpend()?.message ?? null)),
+			onChange: (r) => this.notify(r),
+			onFinish: (r) => this.settle(r),
+			onSpend: (p, usd) => this.spend(p, usd)
+		});
+		this.runs.set(id, run);
+		return run;
+	}
+
+	/** Технічний збій: бриф знову перший у вхідних, передплату віддаємо, спробу за день не рахуємо. */
+	private giveBack() {
+		const s = this.state;
+		const b = s.activeBrief;
+		if (b) {
+			s.money -= b.prepay;
+			s.inbox = [b, ...s.inbox.filter((x) => x.id !== b.id)];
+			s.taken = (s.taken ?? []).filter((x) => x !== b.id);
+			unNoteStart(this.player);
+		}
+		s.activeRun = null;
+		delete s.activeBrief;
+		clearJournals(this.o.dataDir, this.player);
 	}
 
 	get demo() {
@@ -88,6 +155,7 @@ export class Game {
 
 	private spend(provider: 'claude' | 'gemini', usd: number) {
 		spendLedger(provider, usd);
+		noteSpend(usd);
 	}
 
 	/** Стан для гравця: його гра + спільні на сервер рахунки API. */
@@ -116,17 +184,17 @@ export class Game {
 		try {
 			const s = { ...newGame(), ...(JSON.parse(readFileSync(this.file(), 'utf8')) as GameState) };
 			// Сейви до рівнів: брифи без рівня перегенеровуємо.
-			if (s.inbox.some((b) => !b.tier || !b.client.role || (b.tier === 2 && !b.budget))) s.inbox = inboxFor(s.day, s.reputation, s.taken ?? []);
+			if (s.inbox.some((b) => !b.custom && (!b.tier || !b.client.role || (b.tier >= 2 && !b.budget)))) s.inbox = inboxFor(s.day, s.reputation, s.taken ?? [], s.seed);
 			if (!s.taken) {
 				s.taken = takenFrom(s.history.map((h) => h.business));
-				s.inbox = inboxFor(s.day, s.reputation, s.taken);
+				s.inbox = inboxFor(s.day, s.reputation, s.taken, s.seed);
 			}
 			if (!s.perks || s.perks.day !== s.day) s.perks = perksFor(s.day);
 			if (typeof s.clock !== 'number') s.clock = DAY_START;
 			s.team = Object.fromEntries(ROLES.map((r) => [r, s.team?.[r] ?? junior()])) as GameState['team'];
 			return s;
 		} catch {
-			return newGame();
+			return newGame(this.o.player ? seedOf(this.o.player) : undefined);
 		}
 	}
 
@@ -169,10 +237,11 @@ export class Game {
 		return ROLES.filter((r) => this.state.burnout[r] >= 100);
 	}
 
-	start(input: { briefId?: string; custom?: BriefForm }): { run?: Run; error?: string } {
+	start(input: { briefId?: string; custom?: BriefForm }, who: { owner?: boolean } = {}): { run?: Run; error?: string; code?: LimitCode } {
 		if (this.state.bankrupt) return { error: 'Агенція збанкрутувала. Почни нову гру.' };
 		if (this.state.activeRun && this.runs.get(this.state.activeRun)?.state.phase !== 'done') return { error: 'Спершу закінчи поточний бриф.' };
 		if (this.burnedOut().length) return { error: 'Хтось у команді вигорів. Дай людям вихідний.' };
+		if (this.state.sick?.length) return { error: `${this.state.sick.map((r, i) => (i ? ROLE_NAME[r].toLowerCase() : ROLE_NAME[r])).join(' і ')} на лікарняному. Дай команді вихідний.` };
 
 		let brief: Brief | undefined;
 		if (input.custom) {
@@ -185,29 +254,23 @@ export class Game {
 		} else brief = this.state.inbox.find((b) => b.id === input.briefId);
 		if (!brief) return { error: 'Такого брифу нема у вхідних.' };
 
-		const id = `r${Date.now().toString(36)}${(++this.counter).toString(36)}`;
-		const run = new Run(id, brief, {
-			model: this.o.model,
-			images: this.o.images,
-			models: this.o.models,
-			dataDir: this.o.dataDir,
-			burnout: { ...this.state.burnout },
-			morale: { ...this.state.morale },
-			staff: structuredClone(this.state.team),
-			paceMs: this.o.paceMs ?? 0,
-			clock: this.state.clock,
-			onChange: (r) => this.notify(r),
-			onFinish: (r) => this.settle(r),
-			onSpend: (p, usd) => this.spend(p, usd)
-		});
-		this.runs.set(id, run);
+		const { player } = this;
+		const hit = canStart({ player, owner: !!who.owner, demo: this.demo, activeRuns: this.o.activeRuns?.() ?? 0 });
+		if (hit) return { error: hit.message, code: hit.code };
+
+		// Хвіст від гравця: двоє, що стартували в ту саму мілісекунду, не перетруть одне одному архів і картинки.
+		const id = `r${Date.now().toString(36)}${(++this.counter).toString(36)}${seedOf(player).toString(36)}`;
+		const { burnout, morale, hp, team, clock } = this.state;
+		const run = this.open(id, brief, structuredClone({ burnout, morale, hp, staff: team, clock, plan: planFor(id, this.state.day, this.state.calm), generator: !!this.state.upgrades?.includes('generator') }));
+		noteStart(player);
 		this.state.activeRun = id;
+		this.state.activeBrief = brief;
 		this.state.inbox = this.state.inbox.filter((b) => b.id !== brief!.id);
 		if (!brief.custom) this.state.taken = [...new Set([...(this.state.taken ?? []), brief.id])];
 		// Передплата 20% приходить одразу, щойно береш бриф.
 		this.state.money += brief.prepay;
 		this.save();
-		log('info', 'run_start', { player: this.o.player ?? 'main', run: id, brief: brief.id, custom: !!brief.custom, client: brief.client.name, business: brief.client.business });
+		log('info', 'run_start', { player, run: id, brief: brief.id, custom: !!brief.custom, client: brief.client.name, business: brief.client.business });
 		run.start();
 		return { run };
 	}
@@ -221,12 +284,17 @@ export class Game {
 			return;
 		}
 		const s = this.state;
-		s.money += res.paid - run.state.brief.prepay;
-		s.reputation = clamp(s.reputation + res.repDelta);
 		for (const r of ROLES) {
 			s.burnout[r] = clamp(s.burnout[r] + res.burnoutDelta[r]);
 			s.morale[r] = clamp(s.morale[r] + res.moraleDelta[r]);
 		}
+		if (res.technical) {
+			this.giveBack();
+			this.closeRun(run);
+			return;
+		}
+		s.money += res.paid - run.state.brief.prepay;
+		s.reputation = clamp(s.reputation + res.repDelta);
 		if (res.verdict === 'ok') for (const r of ROLES) s.team[r].done += 1;
 		// Після п'яти прийнятих проєктів джун приходить просити підвищення — по одному.
 		if (!s.ask) s.ask = ROLES.find((r) => s.team[r].grade === 'junior' && !s.team[r].sulk && s.team[r].done >= PROMO_AFTER) ?? null;
@@ -239,30 +307,44 @@ export class Game {
 				verdict: res.verdict,
 				paid: res.paid,
 				repDelta: res.repDelta,
-				case: caseOf(run.state)
+				case: caseOf(run.state),
+				...(res.first ? { first: res.first } : {}),
+				...(res.ideaState ? { ideaState: res.ideaState } : {}),
+				...(res.killer ? { killer: res.killer } : {}),
+				...(run.state.brief.custom ? { custom: true } : {})
 			},
 			...s.history
 		].slice(0, 50);
 		s.activeRun = null;
+		delete s.activeBrief;
 		this.nextDay();
+		this.closeRun(run);
+	}
+
+	/** Спершу сейв, потім журнал: якщо сервер упаде між ними, підсумок уже враховано, а зайвий журнал прибереться сам. */
+	private closeRun(run: Run) {
 		this.save();
+		clearJournals(this.o.dataDir, this.player);
 		this.notify(run);
 		// Старі брифи з памʼяті прибираємо, лишаємо останній — щоб його було видно після завершення.
 		for (const id of [...this.runs.keys()]) if (id !== run.id) this.runs.delete(id);
 	}
 
 	/**
-	 * Новий день: оренда й зарплати, стрес від 50% забирає здоров'я, нові брифи.
+	 * Новий день: оренда й зарплати, стрес від 50% забирає здоровʼя (дійшло до краю — лікарняний), нові брифи.
 	 * На восьмий ранок інвестор дивиться на рахунок: у плюсі — живемо далі, ні — суд.
 	 */
 	private nextDay() {
 		const s = this.state;
 		s.money -= dailyCost(s);
-		for (const r of ROLES) if (s.burnout[r] >= 50) s.hp[r] = clamp(s.hp[r] - 1);
+		for (const r of ROLES) if (s.burnout[r] >= 50) s.hp[r] = clamp(s.hp[r] - (s.burnout[r] >= VIBE_BURNOUT_EDGE ? HP_LOSS.high : HP_LOSS.mid));
+		// На лікарняний ідуть самі, а повертає лише вихідний.
+		s.sick = ROLES.filter((r) => s.sick?.includes(r) || s.hp[r] <= HP_SICK);
+		if (s.upgrades?.includes('plants')) for (const r of ROLES) s.morale[r] = clamp(s.morale[r] + PLANTS_MORALE);
 		s.day += 1;
 		s.clock = DAY_START;
 		s.perks = perksFor(s.day);
-		s.inbox = inboxFor(s.day, s.reputation, s.taken ?? []);
+		s.inbox = inboxFor(s.day, s.reputation, s.taken ?? [], s.seed);
 		if (s.money < 0) s.over = 'bankrupt';
 		else if (s.day === DEADLINE_DAY && !s.investorOk) {
 			if (s.money > START_MONEY) s.investorOk = true;
@@ -275,12 +357,15 @@ export class Game {
 		if (this.state.activeRun) return 'Спершу закінчи бриф.';
 		if (this.state.bankrupt) return 'Гру закінчено.';
 		const s = this.state;
+		const rest = s.upgrades?.includes('sofa') ? REST_SOFA : REST;
 		for (const r of ROLES) {
-			s.burnout[r] = Math.max(0, s.burnout[r] - REST);
-			s.morale[r] = clamp(s.morale[r] + REST_MORALE);
+			s.burnout[r] = clamp(s.burnout[r] - rest.stress);
+			s.morale[r] = clamp(s.morale[r] + rest.morale);
+			s.hp[r] = clamp(s.hp[r] + rest.hp);
 			// Образа минає після вихідного.
 			s.team[r].sulk = false;
 		}
+		s.sick = s.sick?.filter((r) => s.hp[r] <= HP_SICK);
 		this.nextDay();
 		this.save();
 		return null;
@@ -308,7 +393,7 @@ export class Game {
 	 * Кава — скільки завгодно: мораль +1, але й стрес +1. Піца — раз на день, мораль +8 за 400 ₴.
 	 * Похвала — раз на день кожному: +6 моралі, але при стресі понад 60% лише дратує (−4).
 	 */
-	perk(kind: 'coffee' | 'pizza' | 'praise', role?: Role): { error?: string; note?: string } {
+	perk(kind: 'coffee' | 'pizza' | 'praise' | 'cat', role?: Role): { error?: string; note?: string } {
 		const s = this.state;
 		if (s.bankrupt) return { error: 'Гру закінчено.' };
 		if (s.perks.day !== s.day) s.perks = perksFor(s.day);
@@ -316,8 +401,9 @@ export class Game {
 		if (kind === 'pizza' && s.money < PIZZA_COST) return { error: 'Нема грошей на піцу.' };
 		if (kind === 'praise' && (!role || !ROLES.includes(role))) return { error: 'Кого хвалимо?' };
 		if (kind === 'praise' && s.perks.praised.includes(role!)) return { error: 'Сьогодні вже хвалив — вдруге звучить підозріло.' };
+		if (kind === 'cat' && s.perks.cat) return { error: 'Кіт уже наситився увагою. Завтра.' };
 		const run = s.activeRun ? this.runs.get(s.activeRun) : undefined;
-		const live = run && run.state.phase !== 'done' && run.state.phase !== 'failed' ? run : undefined;
+		const live = run && run.state.phase !== 'done' ? run : undefined;
 		const stressOf = (r: Role) => (live ? live.state.agents[r].burnout : s.burnout[r]);
 		const apply = (stress: Partial<Record<Role, number>>, morale: Partial<Record<Role, number>>) => {
 			if (live) live.adjust(stress, morale);
@@ -326,11 +412,21 @@ export class Game {
 				s.morale[r] = clamp(s.morale[r] + (morale[r] ?? 0));
 			}
 		};
+		const moraleOf = (r: Role) => (live ? live.state.agents[r].morale : s.morale[r]);
 		const all = (n: number) => Object.fromEntries(ROLES.map((r) => [r, n])) as Record<Role, number>;
 		let note = '';
 		if (kind === 'coffee') {
-			apply(all(1), all(1));
-			note = 'Кава готова: мораль +1, стрес +1';
+			// З кращою кавоваркою перша кава дня — без стресу; далі як завжди, нічия між мораллю і стресом.
+			const free = !!s.upgrades?.includes('coffee') && !s.perks.coffees;
+			s.perks.coffees = (s.perks.coffees ?? 0) + 1;
+			// На краю шкали одна половина чашки пропала б, а друга ні — і кава лікувала б або калічила. Тож там вона не діє.
+			const takes = Object.fromEntries(ROLES.filter((r) => free || (moraleOf(r) < 100 && stressOf(r) < 100)).map((r) => [r, 1])) as Partial<Record<Role, number>>;
+			apply(free ? {} : takes, takes);
+			note = free ? 'Кава готова: мораль +1' : Object.keys(takes).length ? 'Кава готова: мораль +1, стрес +1' : 'Кава вже нікого не бере';
+		} else if (kind === 'cat') {
+			s.perks.cat = true;
+			apply({}, all(CAT_MORALE));
+			note = `Кіт дався погладити: мораль +${CAT_MORALE}`;
 		} else if (kind === 'pizza') {
 			s.perks.pizza = true;
 			s.money -= PIZZA_COST;
@@ -351,10 +447,34 @@ export class Game {
 		return { note };
 	}
 
+	/** Покращення офісу за ігрові гроші; можна й посеред брифу. */
+	buy(item: UpgradeId): { error?: string; note?: string } {
+		const s = this.state;
+		if (s.bankrupt) return { error: 'Гру закінчено.' };
+		if (!UPGRADES.includes(item)) return { error: 'Такого не продають.' };
+		if (s.upgrades?.includes(item)) return { error: 'Це вже стоїть в офісі.' };
+		const cost = UPGRADE_COST[item];
+		if (s.money < cost) return { error: 'Не вистачає грошей.' };
+		s.money -= cost;
+		s.upgrades = [...(s.upgrades ?? []), item];
+		// Куплений посеред відключення генератор вмикається одразу.
+		if (item === 'generator' && s.activeRun) this.runs.get(s.activeRun)?.power();
+		log('info', 'upgrade', { item });
+		this.save();
+		return { note: `${UPGRADE_NAME[item]}: −${cost.toLocaleString('uk-UA')} ₴` };
+	}
+
+	/** «Без тривог»: діє з наступного брифу. */
+	setCalm(on: boolean) {
+		this.state.calm = on;
+		this.save();
+	}
+
 	reset() {
 		for (const r of this.runs.values()) r.drop();
 		this.runs.clear();
-		this.state = newGame();
+		clearJournals(this.o.dataDir, this.player);
+		this.state = newGame(Math.floor(Math.random() * 2 ** 31));
 		this.save();
 	}
 }

@@ -8,7 +8,7 @@
 	<form method="POST" class="panel">
 		<input type="password" name="password" placeholder="Пароль" autocomplete="current-password" aria-label="Пароль" required />
 		<button class="btn primary">Увійти</button>
-		{#if form?.wrong}<p>Не той пароль.</p>{/if}
+		{#if form?.error}<p>{form.error}</p>{/if}
 	</form>
 </main>
 

@@ -96,10 +96,24 @@ export interface Brief {
 	/** Рекламний бюджет клієнта в гривнях (з середнього бізнесу): команда шукає дешеві віральні ходи, клієнт хоче телевізор. */
 	budget?: number;
 	custom?: boolean;
+	/** Рівень 2: хто радить клієнтові (з тексту брифу: «онук», «племінниця», «сусід») — у називному відмінку. */
+	adviser?: string;
+	/** Рівень 3: другий, хто вирішує. Його правки суперечать правкам клієнта. */
+	second?: Maker;
+}
+
+/** Другий у «комітеті»: у кадр не заходить, говорить через клієнта по гучному звʼязку. */
+export interface Maker {
+	name: string;
+	role: string;
+	gender: 'm' | 'f';
 }
 
 /** Передплата — частка чеку на старті; решта — коли клієнт прийме і платформу, і комунікацію. */
 export const PREPAY_SHARE = 0.2;
+
+/** Свій бриф дешевший за найдешевший вхідний свого рівня: ніхто не відмовляє й не калічить, тож і платять менше. */
+export const CUSTOM_FEE: Record<number, number> = { 1: 1500, 2: 5000, 3: 12000 };
 
 export const TIER_NAME: Record<number, string> = { 1: 'дрібний бізнес', 2: 'середній бізнес', 3: 'великі гроші' };
 
@@ -122,7 +136,7 @@ export interface Staff {
 	grade: Grade;
 	/** Прийняті клієнтом проєкти. */
 	done: number;
-	/** Образився після відмови в підвищенні: працює абияк до вихідного. */
+	/** Образився після відмови в підвищенні: мораль нижча й тон у баблах, до вихідного. Робота гіршою не стає. */
 	sulk: boolean;
 }
 
@@ -147,14 +161,113 @@ export interface Perks {
 	day: number;
 	pizza: boolean;
 	praised: Role[];
+	/** Кота сьогодні вже гладили. */
+	cat?: boolean;
+	/** Скільки кав сьогодні зварено: з кращою кавоваркою перша — без стресу. */
+	coffees?: number;
 }
 
 export const PIZZA_COST = 400;
+
+/* ─────────── настрій команди: скільки правок клієнта обовʼязкові ─────────── */
+
+/** Якою клієнт бачить команду, коли заходить: від цього залежить, скільки правок він вимагає обовʼязково. */
+export type Vibe = 'fresh' | 'normal' | 'tired';
+/** Підпис на плашці в офісі. */
+export const VIBE_NAME: Record<Vibe, string> = { fresh: 'бадьорі', normal: 'у нормі', tired: 'сонні' };
+/** Пороги енергії (0..100); міняти лише разом із симуляцією балансу. */
+export const VIBE_FRESH_MIN = 65;
+export const VIBE_TIRED_BELOW = 45;
+/** Хоч один зі стресом від цього порога — команда «сонна» за будь-якої енергії. */
+export const VIBE_BURNOUT_EDGE = 85;
+
+/* ─────────── стан ідеї замість «якості» ─────────── */
+
+/** Що лишилось від ідеї команди після правок клієнта до платформи. У своєму брифі не рахується. */
+export type IdeaState = 'alive' | 'crippled' | 'dead';
+export const IDEA_STATE_NAME: Record<IdeaState, string> = { alive: 'Ідея вціліла', crippled: 'Ідею покалічено', dead: 'Від ідеї нічого не лишилось' };
+/** Репутація за прийнятий проєкт — за станом ідеї; гроші клієнт платить повністю за будь-якого. */
+export const REP_BY_IDEA: Record<IdeaState, number> = { alive: 8, crippled: 3, dead: -2 };
+/** Свій бриф: репутації майже не дає, щоб не перебивав вхідні. */
+export const REP_OWN = 2;
+/** Сам кинув клієнта посеред правок / закрив бриф посеред роботи. Технічний збій репутації не коштує. */
+export const REP_GIVEUP = -2;
+export const REP_DROPPED = -3;
+
+/** Платформа, як її вперше понесли клієнтові (ліва колонка «Принесли»), або як вона виглядала до чергових правок. */
+export interface CoreCard {
+	positioning: string;
+	idea: string;
+	/** Як ідея живе — один рядок. */
+	how: string;
+	name: string;
+	slogan: string;
+	logo?: LogoSpec;
+	/** Знак словами. */
+	logoText?: string;
+}
+
+/** Після переробки платформи під клієнта: картка команди, на яку лягає його репліка-штамп. */
+export interface Stamp {
+	round: number;
+	/** Репліка клієнта дослівно: перша з узятих правок (не обовʼязково кринжова — яка з них кринжова, не видаємо). */
+	line: string;
+	before: CoreCard;
+	after: CoreCard;
+	/** Змінились ідея, назва чи слоган — сцену граємо повністю; інакше коротке зведення. */
+	full: boolean;
+}
+
+/* ─────────── офіс: покращення, події, здоровʼя ─────────── */
+
+export type UpgradeId = 'sofa' | 'coffee' | 'plants' | 'generator';
+export const UPGRADES: UpgradeId[] = ['plants', 'coffee', 'sofa', 'generator'];
+export const UPGRADE_NAME: Record<UpgradeId, string> = { sofa: 'Диван', coffee: 'Кавоварка', plants: 'Рослини й лампа', generator: 'Генератор' };
+/** Що дає — коротко, для рядка в магазині. */
+export const UPGRADE_EFFECT: Record<UpgradeId, string> = {
+	sofa: 'вихідний знімає більше стресу',
+	coffee: 'перша кава дня без стресу',
+	plants: 'мораль +1 щоранку',
+	generator: 'без світла працюємо як завжди'
+};
+/** Ціни мають змагатися з ціллю інвестора (12 000 ₴ на ранок восьмого дня). */
+export const UPGRADE_COST: Record<UpgradeId, number> = { plants: 1500, coffee: 2500, sofa: 4000, generator: 3000 };
+
+/**
+ * Вихідний: скільки знімає стресу, додає моралі й здоровʼя; з диваном — більше.
+ * Бриф дає найзавантаженішому близько сорока стресу: вихідний має знімати більше, інакше дбати про команду нема сенсу.
+ */
+export const REST = { stress: 45, morale: 10, hp: 20 };
+export const REST_SOFA = { stress: 60, morale: 15, hp: 30 };
+/** Кіт: раз на день, усім. */
+export const CAT_MORALE = 2;
+export const PLANTS_MORALE = 1;
+
+/** Здоровʼя: щоранку мінус за стрес від 50 і від 85; від цього порога й нижче — лікарняний до вихідного. */
+export const HP_LOSS = { mid: 3, high: 8 };
+export const HP_SICK = 25;
+
+/** Рідкісна подія під час брифу (з третього дня; вимикається в меню «Без тривог»). Без жартів, простими словами. */
+export type OfficeEvent = 'alert' | 'blackout';
+export const EVENT_FROM_DAY = 3;
+/** Шанс кожної події на бриф; за один бриф — не більше однієї. */
+export const EVENT_CHANCE: Record<OfficeEvent, number> = { alert: 0.12, blackout: 0.12 };
+/** Тривога: стрес кожному й година часу. Без світла (і без генератора) кожен крок довший. */
+export const ALERT_STRESS = 4;
+export const BLACKOUT_STEPS = 3;
+/** Без генератора кожен такий крок — ще й трохи стресу кожному: працюють довше. */
+export const BLACKOUT_STRESS = 1;
+
+/** Слоган гри й адреса — на картинці кейсу. */
+export const GAME_SLOGAN = 'Ідея була геніальна. До першого кола правок.';
+export const GAME_ADDRESS = '8bitagency.duckdns.org';
 
 /** Кейс для борду: що вийшло в підсумку. */
 export interface CaseData {
 	positioning: string;
 	idea?: string;
+	/** Як ідея живе — один рядок. */
+	how?: string;
 	name: string;
 	slogan: string;
 	logo?: LogoSpec;
@@ -165,6 +278,12 @@ export interface CaseData {
 
 export interface HistoryEntry {
 	case?: CaseData;
+	/** «Принесли»: перша версія платформи. У старих сейвах нема — борд показує лише фінал. */
+	first?: CoreCard;
+	ideaState?: IdeaState;
+	/** Репліка чи правка клієнта, що вдарила по ідеї найсильніше, дослівно. */
+	killer?: string;
+	custom?: boolean;
 	day: number;
 	client: string;
 	business: string;
@@ -194,8 +313,16 @@ export interface GameState {
 	burnout: Burnout;
 	/** Мораль: падає, коли клієнт незадоволений; росте від перемог, похвали, піци. */
 	morale: Burnout;
-	/** Здоровʼя: поки завжди 100 — на наступних рівнях тривоги й обстріли. */
+	/** Здоровʼя: падає щоранку від стресу, росте від вихідного; низьке — лікарняний. */
 	hp: Burnout;
+	/** Хто на лікарняному: поки не дати вихідний, новий бриф не взяти. */
+	sick?: Role[];
+	/** Куплені покращення офісу. */
+	upgrades?: UpgradeId[];
+	/** «Без тривог»: тривоги й відключення світла вимкнено. */
+	calm?: boolean;
+	/** Зерно гри: від нього перші брифи у вхідних. У старих сейвах нема — тоді як раніше, лише від дня. */
+	seed?: number;
 	perks: Perks;
 	team: Record<Role, Staff>;
 	/** Хто прийшов просити підвищення (лист чекає відповіді). */
@@ -211,6 +338,8 @@ export interface GameState {
 	taken?: string[];
 	history: HistoryEntry[];
 	activeRun: string | null;
+	/** Бриф у роботі, яким його взяли: якщо все зірветься технічно, він повертається у вхідні. */
+	activeBrief?: Brief;
 	bankrupt: boolean;
 	ledger: Ledger;
 }
@@ -219,6 +348,18 @@ export interface NamingOption {
 	name: string;
 	slogan: string;
 	why: string;
+}
+
+/** Погодження 2 з 3: ідея разом зі своєю назвою і слоганом. */
+export interface IdeaBundle {
+	idea: string;
+	/** Як ідея живе: що людина бачить чи отримує. */
+	how: string;
+	name: string;
+	slogan: string;
+	why: string;
+	/** По одній короткій репліці колег про цю ідею; якщо рецензія не вдалась — порожньо. */
+	remarks?: Partial<Record<'strategist' | 'designer', string>>;
 }
 
 /** Значення елемента, яке показується гравцю й клієнту. */
@@ -256,6 +397,9 @@ export type RunPhase =
 	| 'client_content'
 	| 'client_decision_content'
 	| 'done'
+	/** Крок не вдався: бриф чекає «Спробувати ще раз» або «Кинути». Попередня фаза — в RunState.stuck.phase. */
+	| 'stuck'
+	/** Лишилась для старих архівів: нові брифи сюди не потрапляють. */
 	| 'failed';
 
 export type Spot = 'desk' | 'table' | 'board' | 'coffee' | 'away' | 'armchair';
@@ -284,6 +428,8 @@ export interface LogEntry {
 	text: string;
 	/** Розгорнуто: що саме видав агент (для ланцюжка думок). */
 	more?: string[];
+	/** Підсумок вердикту: бічна панель не показує його, поки клієнт не договорив. */
+	spoiler?: boolean;
 }
 
 export interface ClientVerdict {
@@ -301,6 +447,25 @@ export interface ClientVerdict {
 	picked?: number[];
 	verdict: 'ok' | 'rework' | 'reject';
 	mood: number;
+	/** Якою клієнт побачив команду (знімок перед його відповіддю). Нема — рахуємо як 'normal'. */
+	vibe?: Vibe;
+	energy?: number;
+	/** Скільки правок обовʼязкові цього кола (рахує код, не модель). */
+	need?: number;
+	/** Чи мусить серед узятих бути кринжова. */
+	needCringe?: boolean;
+	/** Клієнт своїми словами: скільки бере й чому («ви такі позитивні…» / «ви ще й сонні мухи…»). Остання з lines. */
+	vibeLine?: string;
+	/** Після вибору гравця: клієнта почули. Так — відкинуті правки зникають назавжди; ні — ще коло, і вони повертаються зліші. */
+	satisfied?: boolean;
+	/** Що змінилось у переробці після цього кола — для штампа й пошуку правки-вбивці. */
+	hit?: ElementId[];
+	/** Рівень 2: порадник після вибору гравця додав або переписав одну правку (вона вже в demands і picked). */
+	adviser?: { who: string; line: string; index: number; mode: 'add' | 'change' };
+	/** Рівень 3: чия кожна вимога — 0 клієнт, 1 другий (brief.second). */
+	by?: (0 | 1)[];
+	/** Рівень 3: пара вимог, що суперечать одна одній, — узяти можна лише одну з них. */
+	clash?: [number, number];
 }
 
 export interface RunResult {
@@ -309,7 +474,14 @@ export interface RunResult {
 	/** Розшифровка оплати: за що саме гроші. */
 	pay: { label: string; amount: number }[];
 	repDelta: number;
-	quality: number;
+	/** Застаріле: число якості більше не показуємо, лишилось у старих архівах. */
+	quality?: number;
+	ideaState?: IdeaState;
+	killer?: string;
+	/** «Принесли»: перша версія платформи. */
+	first?: CoreCard;
+	/** Технічний збій: день не минув, бриф повернувся у вхідні, передплату забрано назад. */
+	technical?: boolean;
 	notes: string[];
 	burnoutDelta: Burnout;
 	moraleDelta: Burnout;
@@ -363,8 +535,10 @@ export interface RunState {
 	task: Task | null;
 	/** Варіанти назви й слогана, з яких обирає гравець. */
 	options: NamingOption[];
-	/** Три позиціонування на вибір керівнику. */
-	posOptions?: { text: string; role: string; enemy: string; why: string }[];
+	/** Три ідеї з назвою і слоганом на вибір керівнику; options дублює їхні назви для старого вікна. */
+	bundles?: IdeaBundle[];
+	/** Три позиціонування на вибір керівнику; інсайт і напрям обраного стають стратегією. */
+	posOptions?: { text: string; role: string; enemy: string; why: string; insight?: string; direction?: string }[];
 	/** Три знаки на вибір керівнику. */
 	logoOptions?: { concept: string; logo: LogoSpec; why: string }[];
 	/** Чи ще можна дати раунд правок на поточному етапі. */
@@ -375,6 +549,24 @@ export interface RunState {
 	verdicts: ClientVerdict[];
 	result: RunResult | null;
 	error: string | null;
+	/** Платформа, як її вперше понесли клієнтові. */
+	first?: CoreCard;
+	/** Стан ідеї: відомий після того, як клієнт прийняв платформу. */
+	ideaState?: IdeaState;
+	killer?: string;
+	/** Остання переробка платформи під клієнта: що було й що стало. */
+	stamp?: Stamp;
+	/** Крок не вдався (phase 'stuck'): що робили й чому стали. */
+	stuck?: { phase: RunPhase; status: string; message: string; code?: 'model' | 'limit' };
+	/**
+	 * Сервер справді чекає рішення гравця. Після вибору фаза ще мить та сама (пауза, тривога, наступний крок не почався),
+	 * і без цієї позначки вікно відкрилось би вдруге.
+	 */
+	asking?: boolean;
+	/** Подія в офісі просто зараз. */
+	event?: { kind: OfficeEvent; generator?: boolean };
+	/** Сервер перезапустився, і бриф відновлюється з журналу: бабли й звуки мовчать. */
+	replaying?: boolean;
 	demo: boolean;
 	calls: number;
 	costUsd: number;
@@ -385,6 +577,39 @@ export interface RunState {
 /** Скільки ігрових годин займає один крок команди: повний бриф з усіма колами — від ранку до наступного ранку. */
 export const STEP_HOURS = 1;
 export const DAY_START = 9;
+
+/** Рішення гравця у брифі: тіло POST /api/runs/[id]/act. */
+export type PlayerAct =
+	| { action: 'pick'; index: number }
+	| { action: 'more' }
+	| { action: 'submit' }
+	| { action: 'edit'; notes: string[] }
+	/** Які правки клієнта беремо. Порожньо — лише коли обовʼязкових нуль. Без picks — усі. */
+	| { action: 'retry'; picks?: number[] }
+	| { action: 'giveup' }
+	| { action: 'continue' }
+	| { action: 'feedback'; notes: string[] }
+	| { action: 'pause'; on: boolean }
+	/** Крок не вдався: спробувати ще раз. */
+	| { action: 'again' }
+	| { action: 'drop' };
+
+/** Дії поза брифом: тіло POST /api/game. */
+export type GameAct =
+	| { action: 'rest' | 'reset' }
+	| { action: 'balance'; provider: 'claude' | 'gemini'; usd: number }
+	| { action: 'perk'; kind: 'coffee' | 'pizza' | 'praise' | 'cat'; role?: Role }
+	| { action: 'answer'; yes: boolean }
+	| { action: 'buy'; item: UpgradeId }
+	| { action: 'calm'; on: boolean };
+
+/** Що сторінка отримує разом із грою. */
+export interface Access {
+	/** Режим власника: можна міняти баланс API, ліміт брифів на день не діє. */
+	owner: boolean;
+	/** Скільки брифів ще можна взяти сьогодні; null — без ліміту (власник, демо). */
+	briefsLeft: number | null;
+}
 
 export const MAX_CLIENT_ROUNDS = 3;
 export const COMMS_ROUNDS = 2;
