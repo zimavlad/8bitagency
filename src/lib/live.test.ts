@@ -38,6 +38,27 @@ describe('Live: вердикт після реплік', () => {
 		expect(l.talking).toBe(false);
 		l.close();
 	});
+	it('поки клієнт іде від дверей, відлік стоїть; не дійшов (вкладку сховали) — не чекаємо вічно', () => {
+		const l = live();
+		l.receive(run());
+		l.arrived = false;
+		l.receive(judged());
+		vi.advanceTimersByTime(3000);
+		l.arrived = true;
+		vi.advanceTimersByTime(5400);
+		expect(l.talking).toBe(true);
+		vi.advanceTimersByTime(600);
+		expect(l.talking).toBe(false);
+		l.close();
+
+		const lost = live();
+		lost.receive(run());
+		lost.arrived = false;
+		lost.receive(judged());
+		vi.advanceTimersByTime(12_000);
+		expect(lost.talking).toBe(false);
+		lost.close();
+	});
 	it('після перезавантаження сторінки вердикт видно одразу', () => {
 		const l = live();
 		l.receive(judged());

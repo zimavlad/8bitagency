@@ -4,9 +4,10 @@
 
 ## Де живе гра
 
-- Адреса: https://8bitagency.91.99.8.73.sslip.io (HTTPS від Let's Encrypt через Traefik), вхід за паролем.
+- Адреса: https://8bitagency.91.99.8.73.sslip.io (HTTPS від Let's Encrypt через Traefik). Вхід вільний: пароль вимкнено, доки не задано `GAME_PASSWORD`.
 - Coolify: проєкт `myvjs2gabizimsezjwrxwdzu`, застосунок `8bitagency`, uuid `6nhhj4epymmejq04xjg2kymr`.
-  Public repository https://github.com/zimavlad/8bitagency, гілка `claude/8bit-agency-simulation-VlcSI`,
+  Public repository https://github.com/zimavlad/8bitagency, гілка за останнім записом `claude/8bit-agency-simulation-VlcSI`
+  (нова робота лежить в іншій, `claude/sweet-shannon-i2sfu7`),
   build pack `dockerfile`, порт 3000 (на хост не пробрасується).
 - Том `6nhhj4epymmejq04xjg2kymr-data` → `/data`: сейви `players/`, журнали `journal/`, архів `runs/`, картинки `images/`, база знань `knowledge/<роль>/`.
   На хості: `/var/lib/docker/volumes/6nhhj4epymmejq04xjg2kymr-data/_data`.
@@ -39,20 +40,24 @@
 
 Файл `/data/limits.json`: витрачено за добу, скільки брифів узято. Обнуляється опівночі за Києвом, перезапуск
 переживає. Новий бриф не дають, якщо витрачене плюс по $1 на кожен бриф, що йде, перевищить межу (кожен старт рахується
-щонайменше за $0.10, бо обірвані запити теж платні). Бриф, що вже
+щонайменше за $0.10). Запит, обірваний посеред відповіді, теж платний, а ціни вже не скаже: за нього в денну суму
+йде оцінка від $0.03 до $0.30, і лічильник балансу в грі її не показує. Бриф, що вже
 йде, при досягненні межі чекає до завтра. Без ключа Claude (демо) діє лише `MAX_ACTIVE_RUNS`.
 Щоб відкрити гру раніше — підняти `DAILY_USD_CAP`. Це запобіжник гри, а не провайдера: місячний ліміт у консолях
 Anthropic і Google варто поставити окремо.
 
 ## Деплой
 
-Автодеплою нема. Після push у гілку:
+Автодеплою нема, і Coolify збирає лише ту гілку, що стоїть у його налаштуваннях. Перед деплоєм звір її:
+`GET …/applications/6nhhj4epymmejq04xjg2kymr` → `git_branch`. Якщо там не гілка з новою роботою, деплой викладе стару гру.
+Два шляхи, обирає Влад: перемкнути Coolify (`PATCH …/applications/6nhhj4epymmejq04xjg2kymr {"git_branch":"claude/sweet-shannon-i2sfu7"}`)
+або влити нову роботу в ту гілку, яку він збирає. Далі, після push:
 
     curl -X POST -H "Authorization: Bearer $COOLIFY_TOKEN" "$COOLIFY_API_URL/api/v1/deploy?uuid=6nhhj4epymmejq04xjg2kymr"
     # далі GET $COOLIFY_API_URL/api/v1/deployments/<deployment_uuid> до status=finished
 
 Збірка ~30 с, простій 15–20 с. Бриф, що йде, після редеплою продовжується з того самого місця (журнал `/data/journal/`);
-якщо журнал від іншої версії гри — повертається у вхідні без втрат. Том `/data` має бути постійним.
+якщо журнал від іншої версії гри або його ще нема (перший деплой із журналами) — повертається у вхідні без втрат. Том `/data` має бути постійним.
 Перенос у `main`: спершу `PATCH …/applications/6nhhj4epymmejq04xjg2kymr {"git_branch":"main"}`, потім деплой.
 
 API Coolify — https://coolify.91.99.8.73.sslip.io (домен Coolify увімкнено 04.10.2026). Через `http://…:8000`

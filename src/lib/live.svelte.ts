@@ -7,6 +7,8 @@ type Init = { game: GameState; demo: boolean; imagesDemo: boolean; kb: KB; acces
 const LINE_MS = 2600;
 const TALK_TAIL_MS = 500;
 const TICK_MS = 100;
+/** Скільки щонайбільше чекаємо, поки клієнт дійде до столу: у прихованій вкладці офіс стоїть, і він не дійде ніколи. */
+const WALK_MS = 6000;
 
 /** Стан гри на клієнті: гра з сервера, активний бриф — живим потоком SSE. */
 export class Live {
@@ -24,6 +26,8 @@ export class Live {
 	toast = $state<string | null>(null);
 	/** Клієнт ще договорює репліки над головою: вердикту поки не видно ніде. */
 	talking = $state(false);
+	/** Клієнт дійшов від дверей до столу (каже сцена): доти він мовчить, і час реплік не йде. */
+	arrived = true;
 	/** Рішення, яке вже було на екрані до завантаження сторінки: без сцени й без паузи на репліки. */
 	private old = $state('');
 	/** Що показувала бічна панель, поки клієнт не відкрив рота. */
@@ -113,9 +117,10 @@ export class Live {
 		this.hush();
 		this.before = { steps: prev.steps, status: prev.status };
 		this.talking = true;
-		let left = lines * LINE_MS + TALK_TAIL_MS;
+		let left = lines * LINE_MS + TALK_TAIL_MS, walk = WALK_MS;
 		this.talkTimer = setInterval(() => {
 			if (this.run?.paused) return;
+			if (!this.arrived && (walk -= TICK_MS) > 0) return;
 			left -= TICK_MS;
 			if (left <= 0) this.hush();
 		}, TICK_MS);

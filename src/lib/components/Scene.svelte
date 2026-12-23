@@ -1,13 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { placeBubble, tailOf, type Head, type Spot } from '$lib/scene/bubbles';
+	import { findSpot, tailOf, type Head, type Spot } from '$lib/scene/bubbles';
 	import { Office, type Rect, type SceneInput, type Sky, type Thing } from '$lib/scene/office';
 	import { ROLE_NAME, ROLES, type OfficeEvent, type Role, type RunState, type Speaker, type Speech, type UpgradeId, type Vibe } from '$lib/types';
 
 	type Target = Role | 'client' | Thing;
 	let {
 		run, hour, sky, bubbles = true, away = false, frozen = false, coffee = 0, reserve = 0, fill = false,
-		vibe = 'normal', upgrades = [], event = null, sick = [], petted = false, onPick, onCamera
+		vibe = 'normal', upgrades = [], event = null, sick = [], petted = false, onPick, onCamera, onArrive
 	}: {
 		run: RunState | null;
 		hour: number;
@@ -25,6 +25,8 @@
 		petted?: boolean;
 		onPick?: (what: Target, x: number, y: number) => void;
 		onCamera?: () => void;
+		/** false — клієнт зайшов і йде до столу, true — дійшов: до того він мовчить. */
+		onArrive?: (there: boolean) => void;
 	} = $props();
 	const alert = $derived(event?.kind === 'alert');
 
@@ -106,6 +108,7 @@
 			if (cur && cur.until > t && !(q?.length && t - cur.at > (client ? CLIENT_SHOWN : MIN_SHOWN))) continue;
 			// місце на телефоні звільниться — репліка піде; клієнт не чекає нікого
 			if (q?.length && !cur && !client && fill && Object.keys(next).length >= 2) continue;
+			if (q?.length && !cur && client && office?.clientWalking) continue;
 			if (q?.length) {
 				const s = q.shift()!;
 				next[who] = { ...s, at: t, until: t + dur(s.text) };
@@ -331,19 +334,36 @@
 	const dots: Partial<Record<Speaker, HTMLElement>> = $state({});
 	/** Де бабл стоїть відносно голови мовця і де намальований зараз (доїжджає плавно). */
 	const spots: Partial<Record<Speaker, { dx: number; dy: number; l: number; t: number; seq: number }>> = {};
-	/** Кнопки поверх офісу (пауза, бриф, «твій хід»): бабли їх обходять. Міряємо зрідка. */
+	/** Обидві форми бабла: звичайна й вузька. Вузька — коли для звичайної нема місця, щоб нікого не закрити. */
+	const shapes: Partial<Record<Speaker, { key: string; wide: { w: number; h: number }; slim: { w: number; h: number }; isSlim: boolean }>> = {};
+	function shapeOf(who: Speaker, el: HTMLElement, seq: number) {
+		const key = `${seq}:${stage.clientWidth}:${document.fonts?.status}`;
+		const known = shapes[who];
+		if (known?.key === key) return known;
+		const size = () => ({ w: el.offsetWidth, h: el.offsetHeight });
+		el.classList.remove('slim');
+		const wide = size();
+		el.classList.add('slim');
+		const slim = size();
+		const isSlim = !!known?.isSlim && known.key.startsWith(`${seq}:`);
+		el.classList.toggle('slim', isSlim);
+		return (shapes[who] = { key, wide, slim, isSlim });
+	}
+	/** Кнопки й написи поверх офісу (пауза, бриф, «твій хід», «світла нема»): бабли їх обходять. Міряємо зрідка. */
 	let buttons: Rect[] = [];
 	let buttonsAt = 0;
 	function measureButtons() {
 		const o = stage.getBoundingClientRect();
-		buttons = [...(stage.parentElement?.querySelectorAll(':scope > :not(.stage) button, :scope > button') ?? [])]
+		buttons = [...(stage.parentElement?.querySelectorAll(':scope > :not(.stage) button, :scope > button, :scope > .event') ?? [])]
 			.map((e) => e.getBoundingClientRect())
 			.filter((r) => r.width && r.height)
 			.map((r) => ({ l: r.left - o.left, t: r.top - o.top, r: r.right - o.left, b: r.bottom - o.top }));
 	}
 
+	let there = true;
 	function place() {
 		now = Date.now();
+		if (there === !!office?.clientWalking) onArrive?.((there = !there));
 		advance(now);
 		if (office && bubbles && live.length) {
 			if (now - buttonsAt > 700) {
@@ -351,16 +371,18 @@
 				measureButtons();
 			}
 			const crowd = office.people();
-			const people = crowd.map((p) => p.box);
+			const people = crowd.flatMap((p) => (p.tag ? [p.box, p.tag] : [p.box]));
 			const area = { l: 6, t: 6, r: stage.clientWidth - 6, b: stage.clientHeight - reserve - 6 };
 			const taken = [...buttons];
 			// спершу всі виміри, потім усі записи: інакше кожен бабл змушує браузер перераховувати розкладку посеред кадру
 			const items = live
-				.map((s) => ({ s, el: els[s.who], me: crowd.find((p) => p.who === s.who)?.box, bw: els[s.who]?.offsetWidth ?? 0, bh: els[s.who]?.offsetHeight ?? 0 }))
+				// нова репліка в стані є вже зараз, а в DOM — з наступного кадру: доти міряли б текст попередньої
+				.filter((s) => els[s.who]?.dataset.seq === String(s.seq))
+				.map((s) => { const el = els[s.who], p = crowd.find((p) => p.who === s.who); return { s, el, me: p && { ...p.box, b: p.tag?.b ?? p.box.b }, shape: el && shapeOf(s.who, el, s.seq) }; })
 				// клієнт ставиться першим, далі — хто вище
 				.sort((x, y) => (x.s.who === 'client' ? -1 : y.s.who === 'client' ? 1 : (x.me?.t ?? 1e6) - (y.me?.t ?? 1e6)));
-			for (const { s, el, me, bw, bh } of items) {
-				if (!el) continue;
+			for (const { s, el, me, shape } of items) {
+				if (!el || !shape) continue;
 				const dot = dots[s.who];
 				// Джіпітенко говорить з «екрана» в нижньому лівому куті: якщо там хтось стоїть — посунеться.
 				const gpt = s.who === 'gpt';
@@ -369,10 +391,18 @@
 					if (dot) dot.style.opacity = '0';
 					continue;
 				}
-				const who: Head = me ? { x: (me.l + me.r) / 2, top: me.t, bottom: me.b } : { x: area.l + bw / 2, top: area.b + 4, bottom: area.b + 8 };
+				const who: Head = me ? { x: (me.l + me.r) / 2, top: me.t, bottom: me.b } : { x: area.l + shape.wide.w / 2, top: area.b + 4, bottom: area.b + 8 };
 				const old = spots[s.who];
 				const prev: Spot | undefined = old && old.seq === s.seq ? { l: who.x + old.dx, t: who.top + old.dy } : undefined;
-				const at = placeBubble(bw, bh, who, people, taken, area, prev);
+				// форму міняємо, лише коли інша помітно краща: бабл не миготить між двома
+				const tryOn = (slim: boolean) => { const { w, h } = slim ? shape.slim : shape.wide; return { slim, bw: w, bh: h, ...findSpot(w, h, who, people, taken, area, slim === shape.isSlim ? prev : undefined) }; };
+				let pick = tryOn(shape.isSlim);
+				if (pick.cost > 300 || shape.isSlim) {
+					const other = tryOn(!shape.isSlim);
+					if (other.cost + (shape.isSlim ? 60 : 200) < pick.cost || (shape.isSlim && other.cost < 120)) pick = other;
+				}
+				const { bw, bh, spot: at } = pick;
+				if (pick.slim !== shape.isSlim) el.classList.toggle('slim', (shape.isSlim = pick.slim));
 				taken.push({ l: at.l, t: at.t, r: at.l + bw, b: at.t + bh });
 				// нова репліка стає одразу на місце; переїзд посеред репліки — плавний
 				const k = prev && !reduced ? 0.2 : 1;
@@ -444,7 +474,7 @@
 	{#if bubbles}
 		{#each live as s (s.who)}
 			{#if s.who !== 'gpt'}<div class="dots" class:client={s.who === 'client'} bind:this={dots[s.who]}><i></i><i></i><i></i></div>{/if}
-			<div class="bubble" class:gpt={s.who === 'gpt'} class:client={s.who === 'client'} class:sys={s.kind === 'system'} bind:this={els[s.who]}>
+			<div class="bubble" class:gpt={s.who === 'gpt'} class:client={s.who === 'client'} class:sys={s.kind === 'system'} data-seq={s.seq} bind:this={els[s.who]}>
 				<span class="who">{who(s.who)}{s.who === 'gpt' && s.to ? ` → ${ROLE_NAME[s.to].toLowerCase()}` : ''}</span>
 				<!-- ще не «надрукований» хвіст займає місце, але невидимий: бабл не росте й не стрибає -->
 				<span class="text">{#if s.who === 'client'}{s.text.slice(0, typed(s))}<span class="later">{s.text.slice(typed(s))}</span>{:else}{s.who === 'gpt' && s.text.length > 170 ? `${s.text.slice(0, 168)}…` : s.text}{/if}</span>
@@ -567,6 +597,9 @@
 		max-width: min(320px, 84%);
 		padding: 5px 9px 6px;
 		line-height: 1.32;
+	}
+	.bubble:global(.slim) {
+		max-width: 168px;
 	}
 	.later {
 		visibility: hidden;

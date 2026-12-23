@@ -18,7 +18,7 @@
 	const first = $derived(r.first ?? run.first);
 	const killer = $derived(custom ? undefined : r.killer ?? run.killer);
 	const ideaState = $derived(custom ? undefined : r.ideaState ?? run.ideaState);
-	const title = $derived(r.technical ? 'Бриф повернувся у вхідні' : ok ? 'Клієнт заплатив усе' : 'Проєкт кинуто');
+	const title = $derived(r.technical ? 'Бриф повернувся у вхідні' : ok ? (custom ? 'Кейс готовий' : 'Клієнт заплатив усе') : 'Проєкт кинуто');
 	const fmt = (n: number) => n.toLocaleString('uk-UA');
 	const sign = (n: number) => (n > 0 ? `+${n}` : `${n}`).replace('-', '−');
 

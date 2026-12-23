@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { ROLE_NAME, type Role, type RunState } from '$lib/types';
+	import { onMount } from 'svelte';
+	import { opened } from '$lib/windows';
 	import Avatar from './Avatar.svelte';
 	import Icon from './Icon.svelte';
 
 	/** Ланцюжок думок одного персонажа: все, що він казав і видав за цей бриф. */
 	let { who, run, onClose }: { who: Role | 'client'; run: RunState | null; onClose: () => void } = $props();
+	onMount(() => opened({ close: () => onClose() }));
 	const entries = $derived((run?.log ?? []).filter((l) => l.who === who || (who !== 'client' && l.who === 'gpt' && run?.speech.find((s) => s.seq === l.seq)?.to === who)));
 	const title = $derived(who === 'client' ? (run?.brief.client.name ?? 'Клієнт') : ROLE_NAME[who]);
 </script>

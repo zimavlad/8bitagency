@@ -52,7 +52,7 @@ describe('меблі', () => {
 	const sets: UpgradeId[][] = [[], ['sofa'], ['plants'], [...UPGRADES]];
 	it('з будь-якими покупками шлях між усіма місцями обходить меблі', async () => {
 		const { findPath, inFurniture, catSpots } = await import('./office');
-		const spots = [{ gx: 1.45, gy: 1.55 }, { gx: 3.85, gy: 1.55 }, { gx: 6.25, gy: 1.55 }, { gx: 1.7, gy: 4.75 }, { gx: 3.4, gy: 2.95 }, { gx: 5.3, gy: 4.95 }, { gx: 0.5, gy: 2.1 }, { gx: 5.75, gy: 4.25 }, { gx: 5.85, gy: 5.45 }, { gx: 7.5, gy: 5.75 }, { gx: 3.95, gy: 5.8 }, { gx: 0.42, gy: 5.12 }];
+		const spots = [{ gx: 1.45, gy: 1.55 }, { gx: 3.85, gy: 1.55 }, { gx: 6.25, gy: 1.55 }, { gx: 1.35, gy: 4 }, { gx: 3.4, gy: 2.95 }, { gx: 5.3, gy: 4.95 }, { gx: 0.5, gy: 2.1 }, { gx: 5.75, gy: 4.25 }, { gx: 5.85, gy: 5.45 }, { gx: 7.5, gy: 5.75 }, { gx: 4.1, gy: 5.8 }, { gx: 0.42, gy: 5.12 }];
 		for (const up of sets) {
 			const cat = catSpots(up).map((c) => c.floor ?? c);
 			for (const p of [...spots, ...cat]) expect(inFurniture(p, up), `${up.join()} ${p.gx}:${p.gy}`).toBe(false);
@@ -153,5 +153,37 @@ describe('люди', () => {
 		run(10);
 		const boxes = office.people().map((p: any) => p.box);
 		for (const a of boxes) for (const b of boxes) if (a !== b) expect(a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t).toBe(false);
+	});
+	it('клієнт іде від дверей до столу, нікого не затуляючи, без підпису дорогою; підписи всіх читаються', async () => {
+		const table = Object.fromEntries(ROLES.map((r) => [r, agent({ spot: 'table' })]));
+		const { office, run } = await mk({ agents: table }, 390, 360);
+		office.setView({ fill: true });
+		run(10);
+		expect(office.clientWalking).toBe(false);
+		office.update(input({ agents: table, clientInOffice: true }));
+		expect(office.clientWalking).toBe(true);
+		const over = (a: any, b: any) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+		run(8, () => {
+			const people = office.people(), client = people.find((p: any) => p.who === 'client');
+			if (!client) return;
+			if (office.pos.client.path?.length) expect(client.tag).toBeUndefined();
+			const area = (client.box.r - client.box.l) * (client.box.b - client.box.t);
+			for (const p of people) if (p !== client) expect(over(client.box, p.box) / area, p.who).toBeLessThan(0.05);
+		});
+		expect(office.clientWalking).toBe(false);
+		const tags = office.people().map((p: any) => p.tag);
+		expect(tags.every(Boolean)).toBe(true);
+		for (const a of tags) for (const b of tags) if (a !== b) expect(over(a, b)).toBe(0);
+	});
+	it('злий значок над клієнтом — не тоді, коли він каже бадьорій команді, що поступається', async () => {
+		const tall = async (vibe: string) => {
+			const { office, run } = await mk({ clientInOffice: true, speaking: ['client'], clientMood: 45, vibe });
+			run(8);
+			const { t, b } = office.people().find((p: any) => p.who === 'client').box;
+			return b - t;
+		};
+		const fresh = await tall('fresh');
+		expect(await tall('normal')).toBeGreaterThan(fresh);
+		expect(await tall('tired')).toBeGreaterThan(fresh);
 	});
 });

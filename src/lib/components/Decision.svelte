@@ -70,6 +70,10 @@
 		const v = run.verdicts.at(-1);
 		return phase === 'player_core' && run.stamp && v?.stage === 'core' && v.round === run.stamp.round ? run.stamp : null;
 	});
+	const taken = $derived.by(() => {
+		const v = run.verdicts.at(-1);
+		return v ? (v.picked?.map((i) => v.demands[i]) ?? v.demands) : [];
+	});
 	/** Рівень 2: що порадник дописав уже після вибору гравця. Без цього в роботі зʼявляється правка, якої ніхто не брав. */
 	const tip = $derived.by(() => {
 		const v = run.verdicts.at(-1);
@@ -159,7 +163,7 @@
 				{/each}
 			{:else}
 				{#if tip}<p class="tip">{tip}</p>{/if}
-				{#if stamp}<StampScene {stamp} play={live.fresh && played !== key} onLand={onStamp} onEnd={() => (played = key)} />{:else}{@render summary(phase === 'player_core')}{/if}
+				{#if stamp}<StampScene {stamp} {taken} play={live.fresh && played !== key} onLand={onStamp} onEnd={() => (played = key)} />{:else}{@render summary(phase === 'player_core')}{/if}
 			{/if}
 			{#snippet foot()}
 				{#if live.error}<p class="err">{live.error}</p>{/if}
@@ -170,7 +174,7 @@
 					{#if run.editAvailable}
 						<button class="btn human" disabled={live.busy} onclick={() => (editing = true)}><Icon name="edit" size={16} />Дати правки</button>
 					{/if}
-					<button class="btn primary" disabled={live.busy} onclick={() => live.act({ action: 'submit' })}><Icon name="send" size={16} />Показати клієнту</button>
+					<button class="btn primary" disabled={live.busy} onclick={() => live.act({ action: 'submit' })}><Icon name="send" size={16} />{run.brief.custom ? 'Глянути як клієнт' : 'Показати клієнту'}</button>
 				{/if}
 			{/snippet}
 		</Modal>
@@ -478,6 +482,13 @@
 		gap: 10px;
 		@media (max-width: 760px) {
 			grid-template-columns: 1fr;
+		}
+		/* низьке вікно: поля для зауважень завжди на місці, під ними гортається робота */
+		@media (min-width: 860px) {
+			position: sticky;
+			bottom: 0;
+			padding-top: 6px;
+			background: var(--surface-1);
 		}
 	}
 	.grow {

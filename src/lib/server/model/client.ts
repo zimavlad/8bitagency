@@ -1,3 +1,4 @@
+import { APIUserAbortError } from '@anthropic-ai/sdk';
 import type Anthropic from '@anthropic-ai/sdk';
 
 export type RequestParams = Anthropic.MessageCreateParamsNonStreaming;
@@ -35,6 +36,7 @@ export interface ModelClient {
 	call(params: RequestParams, opts: CallOptions): Promise<ModelResult>;
 }
 
+/** SDK свій обрив імені не дає (name лишається «Error»), тож упізнаємо його за класом. */
 export function isAbortError(e: unknown): boolean {
-	return e instanceof Error && (e.name === 'AbortError' || e.name === 'APIUserAbortError');
+	return e instanceof APIUserAbortError || (e instanceof Error && (e.name === 'AbortError' || e.name === 'APIUserAbortError'));
 }

@@ -97,8 +97,22 @@ export class Game {
 		const j = readJournal(journalPath(this.o.dataDir, this.player, id));
 		if (j) return this.open(id, j.start.brief, j.start.seed, j.entries).start();
 		log('error', 'replay_failed', { run: id, msg: 'журналу нема або він від іншої версії' });
+		this.state.activeBrief ??= this.archivedBrief(id);
 		this.giveBack();
 		this.save();
+	}
+
+	/** Сейви, старші за журнали, пишуть лише номер брифу. Сам бриф тоді лежить в архіві прогону. */
+	private archivedBrief(id: string): Brief | undefined {
+		try {
+			const a = JSON.parse(readFileSync(join(this.o.dataDir, 'runs', `${id}.json`), 'utf8')) as { player?: string; state?: RunState };
+			const b = a.state?.brief;
+			if (a.player !== this.player || a.state?.result || !b || !Number.isFinite(b.prepay)) return undefined;
+			// У своєму брифі клієнта в грі звуть «Ти»; у вхідних і для команди він — «Замовник».
+			return b.custom ? { ...b, client: { ...b.client, name: 'Замовник' } } : b;
+		} catch {
+			return undefined;
+		}
 	}
 
 	private open(id: string, brief: Brief, seed: RunSeed, replay?: RunEntry[]): Run {
@@ -117,7 +131,9 @@ export class Game {
 			canSpend: () => (free ? null : (canSpend()?.message ?? null)),
 			onChange: (r) => this.notify(r),
 			onFinish: (r) => this.settle(r),
-			onSpend: (p, usd) => this.spend(p, usd)
+			onSpend: (p, usd) => this.spend(p, usd),
+			// Видимий рахунок не чіпаємо: це оцінка, а не ціна з відповіді.
+			onUnseen: (usd) => noteSpend(usd)
 		});
 		this.runs.set(id, run);
 		return run;
@@ -126,9 +142,12 @@ export class Game {
 	/** Технічний збій: бриф знову перший у вхідних, передплату віддаємо, спробу за день не рахуємо. */
 	private giveBack() {
 		const s = this.state;
-		const b = s.activeBrief;
-		if (b) {
-			s.money -= b.prepay;
+		if (s.activeBrief) {
+			// Передплату могли вже витратити на піцу чи генератор. У борг не заганяємо: чого не повернули, на те бриф і подешевшав.
+			const back = Math.min(s.activeBrief.prepay, Math.max(0, s.money));
+			const owed = s.activeBrief.prepay - back;
+			const b = owed ? { ...s.activeBrief, prepay: back, fee: s.activeBrief.fee - owed } : s.activeBrief;
+			s.money -= back;
 			s.inbox = [b, ...s.inbox.filter((x) => x.id !== b.id)];
 			s.taken = (s.taken ?? []).filter((x) => x !== b.id);
 			unNoteStart(this.player);
@@ -154,8 +173,9 @@ export class Game {
 	}
 
 	private spend(provider: 'claude' | 'gemini', usd: number) {
-		spendLedger(provider, usd);
+		// Спершу денна межа: якщо з рахунком щось не так, вона однаково має спрацювати.
 		noteSpend(usd);
+		spendLedger(provider, usd);
 	}
 
 	/** Стан для гравця: його гра + спільні на сервер рахунки API. */
@@ -198,11 +218,18 @@ export class Game {
 		}
 	}
 
-	private save() {
-		mkdirSync(dirname(this.file()), { recursive: true });
-		const tmp = `${this.file()}.tmp`;
-		writeFileSync(tmp, JSON.stringify(this.state, null, 1));
-		renameSync(tmp, this.file());
+	/** false — диск підвів. Гра йде далі з памʼяті: помилка тут лишила б бриф узятим, але не початим. */
+	private save(): boolean {
+		try {
+			mkdirSync(dirname(this.file()), { recursive: true });
+			const tmp = `${this.file()}.tmp`;
+			writeFileSync(tmp, JSON.stringify(this.state, null, 1));
+			renameSync(tmp, this.file());
+			return true;
+		} catch (e) {
+			log('error', 'save_failed', { player: this.player, msg: String(e).slice(0, 200) });
+			return false;
+		}
 	}
 
 	run(id: string): Run | undefined {
@@ -323,8 +350,8 @@ export class Game {
 
 	/** Спершу сейв, потім журнал: якщо сервер упаде між ними, підсумок уже враховано, а зайвий журнал прибереться сам. */
 	private closeRun(run: Run) {
-		this.save();
-		clearJournals(this.o.dataDir, this.player);
+		// Не записалось — журнал лишаємо: після перезапуску бриф відновиться з нього.
+		if (this.save() !== false) clearJournals(this.o.dataDir, this.player);
 		this.notify(run);
 		// Старі брифи з памʼяті прибираємо, лишаємо останній — щоб його було видно після завершення.
 		for (const id of [...this.runs.keys()]) if (id !== run.id) this.runs.delete(id);

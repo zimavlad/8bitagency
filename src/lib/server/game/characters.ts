@@ -114,7 +114,7 @@ export const GPT_CARD = `Ти — «Джіпітенко», універсаль
 
 /** Клієнт — персонаж з брифу: та сама людина, той самий бізнес, та сама манера. */
 export function clientCard(c: Client, brief: string): string {
-	return `Ти — ${c.name}, ${c.gender === 'f' ? 'власниця' : 'власник'} бізнесу «${c.business}». Ти сам(а) написав(ла) агенції цей бриф:
+	return `Ти — ${c.name}, ${c.role || (c.gender === 'f' ? 'власниця' : 'власник')}. Бізнес: «${c.business}». Ти сам(а) написав(ла) агенції цей бриф:
 «${brief}»
 
 Твій характер: ${c.archetype}.${c.voice ? `\nТвоя манера говорити: ${c.voice}.` : ''}

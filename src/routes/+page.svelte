@@ -4,6 +4,7 @@
 	import type { Sky, Thing } from '$lib/scene/office';
 	import { vibeOf } from '$lib/picks';
 	import { sound } from '$lib/sound';
+	import { closeTop } from '$lib/windows';
 	import { DEADLINE_DAY, GRADE_NAME, REST, REST_SOFA, ROLES, ROLE_NAME, START_MONEY, VIBE_NAME, tierOf, type Burnout, type Role } from '$lib/types';
 	import Decision from '$lib/components/Decision.svelte';
 	import Email from '$lib/components/Email.svelte';
@@ -100,12 +101,20 @@
 	/** Гроші на API закінчуються: менше ніж на два брифи (Claude ≈ $0.3, Gemini ≈ $0.28 за бриф). */
 	const apiLow = $derived(g.ledger.claude.usd - g.ledger.claude.spent < 0.6 || g.ledger.gemini.usd - g.ledger.gemini.spent < 0.6);
 	const canContinue = $derived(!g.bankrupt && (!!g.activeRun || g.day > 1 || g.history.length > 0));
-	/** Якою клієнт побачить команду: під час брифу — живі числа людей, між брифами — зі стану гри. */
+	/**
+	 * Якою клієнт побачить команду: під час брифу — живі числа людей, між брифами — зі стану гри.
+	 * Поки він говорить і чекає рішення — такою, якою вже побачив: слова, число правок і плашка мають збігатися.
+	 */
 	const vibe = $derived.by(() => {
+		if (active && run?.phase.startsWith('client_decision')) {
+			const seen = run.verdicts.at(-1)?.vibe;
+			if (seen) return seen;
+		}
 		if (!active || !run) return vibeOf(g.morale, g.burnout);
 		const of = (k: 'morale' | 'burnout') => Object.fromEntries(ROLES.map((r) => [r, run.agents[r][k]])) as unknown as Burnout;
 		return vibeOf(of('morale'), of('burnout'));
 	});
+	const VIBE_HINT = 'Бадьорій команді клієнт поступається, сонній ні';
 	const VIBE_ICON = { fresh: 'smile', normal: 'meh', tired: 'zzz' } as const;
 	/** Скільки лишилось до перевірки інвестора; пройшли або програли — плашки нема. */
 	const daysLeft = $derived(!g.investorOk && !g.over ? DEADLINE_DAY - g.day : 0);
@@ -224,12 +233,10 @@
 
 	function onKey(e: KeyboardEvent) {
 		if (e.key !== 'Escape' || screen === 'title' || tour) return;
-		if (mail && !menu) closeMail();
+		if (menu) closeMenu();
+		else if (mail) closeMail();
 		else if (pop) pop = null;
-		else if (briefOpen) briefOpen = false;
-		else if (open) open = null;
-		else if (menu) closeMenu();
-		else openMenu();
+		else if (!closeTop()) openMenu();
 	}
 
 	// Коли береш бриф — одразу показуємо роботу.
@@ -295,7 +302,7 @@
 		{#if live.demo}<span class="demo" title="Без ключа Claude відповідає підставна модель">демо</span>{/if}
 		<div class="hud">
 			<span class="kpi" title="День і час у грі"><span class="faint dw">день</span> <span class="num">{g.day}</span> <span class="num faint">{hhmm}</span></span>
-			<span class="kpi vibe px {vibe}"><Icon name={VIBE_ICON[vibe]} size={16} />{VIBE_NAME[vibe]}</span>
+			<button class="kpi vibe px {vibe}" title={VIBE_HINT} onclick={() => live.say(VIBE_HINT)}><Icon name={VIBE_ICON[vibe]} size={16} />{VIBE_NAME[vibe]}</button>
 			{#if daysLeft > 0}<span class="kpi goal"><span class="faint gw">Інвестор</span><span class="gi"><Icon name="target" size={14} /></span> <span class="num">&gt; {START_MONEY.toLocaleString('uk-UA')} ₴ · {daysLeft === 1 ? 'завтра' : `ще ${daysLeft} дн.`}</span></span>{/if}
 			<i class="br" aria-hidden="true"></i>
 			<span class="kpi" title="Гроші" data-tour="money"><Icon name="coin" size={16} /><Num value={g.money} width={6} suffix=" ₴" /></span>
@@ -307,7 +314,7 @@
 
 	<main class="main" style:--top-real="{topH}px">
 		<div class="scene" bind:this={sceneEl} data-tour="scene" style:--reserve="{wide ? 0 : sheetH + 12}px">
-			<Scene run={live.run} {hour} {sky} {away} {coffee} bubbles={!run?.replaying} reserve={wide ? 0 : sheetH + 12} fill={!wide} frozen={menu || screen === 'title' || !!mail || tour} {vibe} upgrades={g.upgrades ?? []} event={run?.event ?? null} sick={g.sick ?? []} petted={g.perks.day === g.day && !!g.perks.cat} {onPick} onCamera={() => (pop = null)} />
+			<Scene run={live.run} {hour} {sky} {away} {coffee} bubbles={!run?.replaying} reserve={wide ? 0 : sheetH + 12} fill={!wide} frozen={menu || screen === 'title' || !!mail || tour} {vibe} onArrive={(on) => (live.arrived = on)} upgrades={g.upgrades ?? []} event={run?.event ?? null} sick={g.sick ?? []} petted={g.perks.day === g.day && !!g.perks.cat} {onPick} onCamera={() => (pop = null)} />
 			<div class="tools" data-tour="scene-tools">
 				{#if run?.paused && !menu}
 						<button class="btn sm primary" onclick={() => live.pause(false)}><Icon name="play" size={14} />Продовжити</button>
@@ -317,7 +324,7 @@
 				{#if run}<button class="btn sm" onclick={() => (briefOpen = true)}><Icon name="inbox" size={14} />Бриф</button>{/if}
 			</div>
 			{#if run?.paused && !menu}<div class="paused px">Пауза</div>{/if}
-			{#if run?.event?.kind === 'blackout' && !run.replaying}<div class="event paper px">{run.event.generator ? 'Світла нема. Генератор працює.' : 'Світла нема. Працюємо повільніше.'}</div>{/if}
+			{#if run?.event?.kind === 'blackout' && !run.replaying && !(waiting && minimized && !wide)}<div class="event paper px">{run.event.generator ? 'Світла нема. Генератор працює.' : 'Світла нема. Працюємо повільніше.'}</div>{/if}
 			{#if live.toast}<div class="toast px rise">{live.toast}</div>{/if}
 			{#if waiting && minimized}<button class="btn human yourturn" onclick={() => (minimized = false)}><Icon name="play" size={16} />Твій хід</button>{/if}
 			{#if pop && sceneEl}
@@ -328,7 +335,7 @@
 			{#if !wide}
 				<button class="grab" onpointerdown={grabDown} onpointerup={grabUp} aria-label={sheet === 'min' ? 'Розгорнути' : 'Згорнути, подивитись офіс'}>
 					<i class="handle"></i>
-					<span class="status">{live.view && live.view.phase !== 'done' ? live.view.status : sheet === 'min' ? tabs.find((t) => t.id === tab)?.label : 'Офіс можна тягнути пальцем'}</span>
+					<span class="status">{live.view && live.view.phase !== 'done' && !alert ? live.view.status : sheet === 'min' ? tabs.find((t) => t.id === tab)?.label : 'Офіс можна тягнути пальцем'}</span>
 					<Icon name={sheet === 'min' ? 'up' : 'down'} size={14} />
 				</button>
 			{/if}
@@ -392,7 +399,7 @@
 		{:else if g.ask && !live.run?.phase?.startsWith('client')}
 			{@const r = g.ask}
 			<Email from="{ROLE_NAME[r].toLowerCase()}@creative.agnc" to="director@creative.agnc" subject="Розмова про зарплату" body={[
-				'Привіт. Я тут подумав(ла) і порахував(ла): п’ять проєктів, клієнти задоволені, ніхто не помер.',
+				`Привіт. Я тут ${r === 'strategist' ? 'подумала і порахувала' : 'подумав і порахував'}: п’ять проєктів, клієнти задоволені, ніхто не помер.`,
 				`Я вважаю, я тепер ${GRADE_NAME.middle}. Хочу зарплату ×2.`,
 				'Можна не відповідати одразу. Але бажано одразу.'
 			]} ps="Це не ультиматум. Але трошки ультиматум.">
@@ -462,18 +469,19 @@
 	}
 	.toast {
 		position: absolute;
-		left: 50%;
+		/* посередині без transform: його займає анімація появи */
+		left: 12px;
+		right: 12px;
+		width: fit-content;
+		margin-inline: auto;
 		bottom: calc(var(--reserve, 0px) + 12px);
-		transform: translateX(-50%);
 		padding: 6px 12px 7px;
 		background: var(--paper);
 		color: var(--paper-ink);
 		border: 2px solid #3a2414;
 		font-size: 14px;
-		white-space: nowrap;
-		max-width: calc(100% - 24px);
-		overflow: hidden;
-		text-overflow: ellipsis;
+		text-align: center;
+		text-wrap: balance;
 		z-index: 4;
 	}
 	.event {
@@ -487,6 +495,17 @@
 		font-size: 15px;
 		text-align: center;
 		z-index: 4;
+		/* телефон: у рядку з кнопками, щоб не забирати місце над головами в реплік */
+		@media (max-width: 859px) {
+			left: auto;
+			right: 8px;
+			top: 8px;
+			transform: none;
+			max-width: calc(100% - 200px);
+			padding: 2px 8px 4px;
+			font-size: 13px;
+			line-height: 1.2;
+		}
 	}
 	.tools {
 		position: absolute;

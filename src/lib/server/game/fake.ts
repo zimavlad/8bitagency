@@ -74,7 +74,7 @@ const DUMB = {
 	]
 };
 const FEAR_CORE = (d: DemoIdea, h: string): Demand[] => [
-	{ text: `На «${h}» додайте золоту рамку й моє фото, для солідності`, say: 'Золоту рамку туди. І моє фото. Щоб видно було, хто головний.' },
+	{ text: `На ідею «${h}» додайте золоту рамку й моє фото, для солідності`, say: 'Золоту рамку туди. І моє фото. Щоб видно було, хто головний.' },
 	{ text: `Приберіть «${d.scary}», люди не так зрозуміють. Хай буде «${d.calm}»`, say: `«${d.scary}» — страшно. Напишіть «${d.calm}», і всі спатимуть спокійно.` },
 	{ text: 'Слоган замініть на «Найкращі з 1998 року»', say: 'Слоган занадто розумний. «Найкращі з 1998 року», от і все.' },
 	{ text: 'Додайте на саму ідею номер телефону великими цифрами', say: 'А дзвонити куди? Телефон туди, і щоб цифри великі.' },
@@ -84,8 +84,8 @@ const FEAR_CORE = (d: DemoIdea, h: string): Demand[] => [
 /** Двоє вирішують: пара правок про те саме, перша — клієнта, друга — того, хто на гучному звʼязку. */
 const CLASH_CORE = (h: string): [Demand, Demand][] => [
 	[
-		{ text: `На «${h}» додайте золоту рамку й моє фото, для солідності`, say: 'Золоту рамку туди. І моє фото. Щоб видно було, хто головний.' },
-		{ text: `На «${h}» жодних рамок і портретів, лише слово «преміум»`, say: 'Без портретів, будь ласка. Просто «преміум». Скромно й дорого.' }
+		{ text: `На ідею «${h}» додайте золоту рамку й моє фото, для солідності`, say: 'Золоту рамку туди. І моє фото. Щоб видно було, хто головний.' },
+		{ text: `На ідеї «${h}» жодних рамок і портретів, лише слово «преміум»`, say: 'Без портретів, будь ласка. Просто «преміум». Скромно й дорого.' }
 	],
 	[
 		{ text: 'Слоган замініть на «Найкращі з 1998 року»', say: 'Слоган занадто розумний. «Найкращі з 1998 року», от і все.' },
@@ -131,9 +131,16 @@ function cripple(idea: string, how: string, d: DemoIdea, notes: string[], owner:
 	if (has(notes, /золоту рамку/u) && !/золотій рамці/u.test(i)) i = i.replace(head(i), `${head(i)} у золотій рамці з фото ${owner}`);
 	if (has(notes, /номер телефону/u) && !/телефон/u.test(h)) h = `${h}. А знизу телефон великими цифрами`;
 	if (has(notes, /лише QR-код/u) && !/QR/u.test(h)) h = `${h}. А зверху QR-код`;
-	if (has(notes, /преміум/u) && !/преміум/iu.test(i)) i = i.replace(head(i), `Преміум ${head(i).charAt(0).toLowerCase()}${head(i).slice(1)}`);
+	if (has(notes, /преміум/u) && !/преміум/iu.test(i)) i = i.replace(head(i), `Преміум-${head(i).charAt(0).toLowerCase()}${head(i).slice(1)}`);
 	return { idea: i, how: h };
 }
+
+/** Колір, який у правці названо прямо. Жовтого нема навмисне: про нього клієнт каже лише «не жовтим». */
+const PAINT: { re: RegExp; says: string; hex: string }[] = [
+	{ re: /(?<!\p{L})син(?:ій|я|є|ім|ього|ьому)(?!\p{L})/iu, says: 'синій', hex: '#2f62b5' },
+	{ re: /(?<!\p{L})зелен/iu, says: 'зелений', hex: '#3f8f4f' },
+	{ re: /(?<!\p{L})червон/iu, says: 'червоний', hex: '#c8402f' }
+];
 
 /** Що клієнт (або керівник) просив від знака і як це виглядає словами. */
 const SIGN: { re: RegExp; says: string }[] = [
@@ -148,7 +155,8 @@ const SIGN: { re: RegExp; says: string }[] = [
 	{ re: /герб/iu, says: 'з табличкою під герб' },
 	{ re: /корон/iu, says: 'із короною' },
 	{ re: /золотий|золоте/iu, says: 'золотий' },
-	{ re: /зірк/iu, says: 'із зіркою' }
+	{ re: /зірк/iu, says: 'із зіркою' },
+	...PAINT
 ];
 
 export interface FakeClientAsk {
@@ -188,7 +196,7 @@ export const fake = {
 	positioning: (_b: Brief, reroll = 0) => ({ thought: reroll ? 'Стерла дошку. Ось три інші кути~' : 'Три кути. Свій улюблений не скажу~', options: POSITIONING[reroll % 2] }),
 	ideas: (seed: string, reroll = 0) => {
 		const set = demoSet(seed, reroll);
-		return { thought: reroll ? 'Ті були для розминки. Ось.' : 'Троє в мене. За кожну готовий сваритись.', variants: set.map((d) => head(d.idea)), ideas: set.map((d) => ({ idea: d.idea, how: d.how, why: d.why })) };
+		return { thought: reroll ? 'Ті були для розминки. Ось.' : 'Три в мене. За кожну готовий сваритись.', variants: set.map((d) => head(d.idea)), ideas: set.map((d) => ({ idea: d.idea, how: d.how, why: d.why })) };
 	},
 	naming: (ideas: string[], askedGpt: boolean) => ({
 		thought: pick(['До кожної ідеї своя назва. Не міняйте місцями.', 'Двадцять назв викинув. Ці три лишились самі.']),
@@ -244,8 +252,8 @@ export const fake = {
 		}
 		return advice(o, DEMO_CORE);
 	},
-	/** Скільки кіл клієнт діставався ідеї, назви чи слогана: одне коло — калічить, два — добиває. */
-	judge: (cringeRounds: number, line: number) => ({ state: cringeRounds === 0 ? 'same' : cringeRounds === 1 ? 'altered' : 'gone', line }),
+	/** Скільки кіл клієнт діставався самої ідеї: одне коло — калічить, два — добиває. */
+	judge: (rounds: number, line: number) => ({ state: rounds >= 2 ? 'gone' : 'altered', line }),
 	content: (id: ContentElement, o: { name?: string; idea?: string; notes?: string[]; cur?: ElementValue; lead?: boolean } = {}) => {
 		const d = demoOf(o);
 		const notes = o.notes ?? [];
@@ -295,7 +303,7 @@ export const fake = {
 		if (o.last) {
 			const lines = o.stage === 'core'
 				? [
-						/золотій рамці/u.test(o.idea) ? `«${h}» — і я на фото! Мама плакатиме.` : `«${h}»... Спершу боя${g('вся', 'лась')}, а тепер сам${g('', 'а')} всім розповідаю.`,
+						/золотій рамці/u.test(o.idea) ? `«${h}» — і я на фото! Мама плакатиме.` : `«${h}»... Спершу боя${g('вся', 'лась')}, а тепер сам${g('', 'а')} усім розповідаю.`,
 						/1998/u.test(o.slogan) ? `«${o.slogan}». Оце слоган, одразу видно серйозних людей.` : `«${o.slogan}» — коротко. Мені вже цитують.`,
 						`${o.name} так ${o.name}. Беру, поки не передума${g('в', 'ла')}.`
 					]
@@ -360,12 +368,12 @@ function vibeWords(v: { vibe: Vibe; need: number; n: number }, f: boolean): stri
 	const k = countWord(v.need);
 	if (v.vibe === 'fresh') return v.need && v.need < v.n ? `Які ви сьогодні веселі, аж незручно щось просити. Ну, ${k}, і живіть далі.` : '';
 	if (v.vibe === 'tired') return v.need >= v.n ? `Хтось із вас спить із розплющеними очима. Тоді робимо все, як я ${f ? 'сказала' : 'сказав'}.` : '';
-	return v.need < v.n ? `Дивіться, я людина не жадібна. Обовʼязково ${k}, решта на вашій совісті.` : '';
+	return v.need < v.n ? `Дивлюсь, ви ще тримаєтесь. Я людина не жадібна: обовʼязково ${k}, решта на вашій совісті.` : '';
 }
 
 function repaint(p: LogoSpec['palette'], notes: string[]): LogoSpec['palette'] {
 	const shade = (hex: string) => `#${[1, 3, 5].map((i) => Math.max(0, Math.min(255, parseInt(hex.slice(i, i + 2), 16) + 12)).toString(16).padStart(2, '0')).join('')}`;
-	return { ...p, ...(has(notes, /колір/iu) ? { a: shade(p.a) } : {}), ...(has(notes, /золоте|золотий/iu) ? { a: '#e0ac2b' } : {}), ...(has(notes, /фон знака/iu) ? { bg: '#ffe9d2' } : {}) };
+	return { ...p, ...(has(notes, /колір/iu) ? { a: shade(p.a) } : {}), ...(has(notes, /золоте|золотий/iu) ? { a: '#e0ac2b' } : {}), ...(PAINT.filter((x) => has(notes, x.re)).map((x) => ({ a: x.hex }))[0] ?? {}), ...(has(notes, /фон знака/iu) ? { bg: '#ffe9d2' } : {}) };
 }
 
 function reshape(shapes: LogoShape[], notes: string[]): LogoShape[] {

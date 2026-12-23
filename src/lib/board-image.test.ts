@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IMAGE_H, IMAGE_W, drawCase, fileName, wrap, type CaseImage, type Ctx } from './board-image';
+import { IMAGE_H, IMAGE_W, caseCaption, drawCase, fileName, wrap, type CaseImage, type Ctx } from './board-image';
 import { GAME_ADDRESS, GAME_SLOGAN, IDEA_STATE_NAME, type CoreCard } from './types';
 
 const logo = { palette: { a: '#27313f', b: '#e0a83a', bg: '#cfe3dc' }, shapes: [{ type: 'rect' as const, x: 20, y: 20, w: 60, h: 60, fill: 'a' as const }] };
@@ -60,6 +60,12 @@ describe('drawCase', () => {
 	it('обидві версії, репліка клієнта, стан ідеї, гасло й адреса гри', () => {
 		const t = draw(image()).all();
 		for (const s of ['Принесли', 'Затвердили', 'Ще Поїде', 'Степан Плюс', 'Прибрати', IDEA_STATE_NAME.crippled, GAME_SLOGAN, GAME_ADDRESS, 'Клієнт: Степан']) expect(t).toContain(s);
+	});
+	it('ідея вціліла — підпис про це, а не гасло про вбиту ідею', () => {
+		const t = draw(image({ ideaState: 'alive', killer: undefined })).all();
+		expect(t).toContain(caseCaption('alive'));
+		expect(t).not.toContain(GAME_SLOGAN);
+		for (const s of ['crippled', 'dead', undefined] as const) expect(caseCaption(s)).toBe(GAME_SLOGAN);
 	});
 	it('свій бриф: клієнт — сам гравець, штампа й імені нема', () => {
 		const t = draw(image({ custom: true })).all();

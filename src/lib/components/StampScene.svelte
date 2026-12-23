@@ -9,7 +9,7 @@
 	 * змінені рядки закреслюються цілком, під ними зʼявляються нові. Клік будь-де — одразу кінець.
 	 * play=false — кінцевий стан без анімації. Дрібні зміни (stamp.full=false) — коротке зведення.
 	 */
-	let { stamp, play = false, onLand, onEnd }: { stamp: Stamp; play?: boolean; onLand?: () => void; onEnd?: () => void } = $props();
+	let { stamp, taken = [], play = false, onLand, onEnd }: { stamp: Stamp; /** Правки цього кола, які взяли в роботу. */ taken?: string[]; play?: boolean; onLand?: () => void; onEnd?: () => void } = $props();
 
 	type Field = 'idea' | 'how' | 'positioning';
 	const ROWS: { key: Field; title: string }[] = [
@@ -21,7 +21,10 @@
 	const was = $derived(stamp.before);
 	const now = $derived(stamp.after);
 	const diff = (k: keyof CoreCard) => (k === 'logo' ? JSON.stringify(was.logo) !== JSON.stringify(now.logo) : norm(was[k] as string) !== norm(now[k] as string));
-	const rows = $derived(ROWS.filter((r) => (norm(was[r.key]) || norm(now[r.key])) && (stamp.full || diff(r.key))));
+	/** На картці все те саме (правка була про дрібницю, якої тут не видно): тоді показуємо, що ідея ціла і що ще робили, крім правки на штампі. */
+	const same = $derived(!(['name', 'slogan', 'logo', 'idea', 'how', 'positioning'] as const).some(diff));
+	const rest = $derived(same ? taken.filter((t) => !t.startsWith(stamp.line.replace(/…$/, ''))) : []);
+	const rows = $derived(ROWS.filter((r) => (norm(was[r.key]) || norm(now[r.key])) && (stamp.full || diff(r.key) || (same && r.key === 'idea'))));
 
 	/** 0 — картка команди, 1 — штамп ліг, 2 — старе закреслено, 3 — видно нове. */
 	const reduced = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -75,7 +78,7 @@
 		</div>
 		<div class="mark">{#if stamp.line}{#key step >= 1}<span class:ghost={step < 1}><InkStamp text={stamp.line} land={live && step >= 1} /></span>{/key}{/if}</div>
 	</div>
-	{#if rows.length || (diff('logo') && now.logoText)}
+	{#if rows.length || (diff('logo') && now.logoText) || rest.length}
 		<dl>
 			{#each rows as r (r.key)}
 				<dt class="px">{r.title}</dt>
@@ -84,6 +87,10 @@
 			{#if diff('logo') && now.logoText}
 				<dt class="px" class:off={step < 3}>Знак</dt>
 				<dd class:off={step < 3}>{now.logoText}</dd>
+			{/if}
+			{#if rest.length}
+				<dt class="px">Ще зробили</dt>
+				<dd>{#each rest as t}<span>{t}</span>{/each}</dd>
 			{/if}
 		</dl>
 	{/if}

@@ -1,9 +1,11 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
+	import { opened } from '$lib/windows';
 	import Icon from './Icon.svelte';
 
 	/** Ігрове вікно поверх офісу. onClose — хрестик/тло/Esc; без нього вікно чекає рішення. foot — кнопки, що не прокручуються разом із вмістом. */
 	let { title, onClose, closeLabel = 'Закрити', wide = false, size = wide ? 'wide' : 'normal', children, head, foot }: { title: string; onClose?: () => void; closeLabel?: string; wide?: boolean; size?: 'normal' | 'mid' | 'wide' | 'full'; children: Snippet; head?: Snippet; foot?: Snippet } = $props();
+	onMount(() => opened({ close: () => onClose?.() }));
 </script>
 
 <div class="back" role="presentation" onclick={() => onClose?.()}></div>

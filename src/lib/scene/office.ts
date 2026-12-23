@@ -121,11 +121,13 @@ const doorVis = (c: { gx: number }) => Math.max(0, Math.min(1, (c.gx - DOOR_OUT.
 const DOORWAY = [wL(4.6, 0), wL(5.65, 0), wL(5.65, 49), wL(4.6, 49)];
 const APRON = [s(0, 4.6), s(0.4, 4.6), s(0.4, 5.65), s(0, 5.65)];
 const SPOTS: Record<Role, Record<Spot, { gx: number; gy: number }>> = {
-	strategist: { desk: { gx: 1.45, gy: 1.55 }, table: { gx: 1.7, gy: 4.75 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 5.75, gy: 4.25 }, away: DOOR_OUT, armchair: ARMCHAIR },
+	strategist: { desk: { gx: 1.45, gy: 1.55 }, table: { gx: 1.35, gy: 4 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 5.75, gy: 4.25 }, away: DOOR_OUT, armchair: ARMCHAIR },
 	copywriter: { desk: { gx: 3.85, gy: 1.55 }, table: { gx: 3.4, gy: 2.95 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 5.85, gy: 5.45 }, away: DOOR_OUT, armchair: ARMCHAIR },
 	designer: { desk: { gx: 6.25, gy: 1.55 }, table: { gx: 5.3, gy: 4.95 }, board: { gx: 0.5, gy: 2.1 }, coffee: { gx: 7.5, gy: 5.75 }, away: DOOR_OUT, armchair: ARMCHAIR }
 };
-const CLIENT_TABLE = { gx: 3.95, gy: 5.8 };
+const CLIENT_TABLE = { gx: 4.1, gy: 5.8 };
+/** Від дверей клієнт іде краєм кімнати, перед килимом: навпростець він проходив крізь стратегиню. */
+const CLIENT_WAY = { gx: 2.4, gy: 5.8 };
 
 /* ─────────── обхід меблів ─────────── */
 type G = { gx: number; gy: number };
@@ -339,7 +341,12 @@ export class Office {
 			// Крізь двері — лише через поріг: за стіною сітки нема, тож шлях = поріг + обхід меблів у кімнаті.
 			const fromOut = c.gx < 0.05, toOut = t.gx < 0;
 			if (fromOut && toOut) { c.path = [t]; return; }
-			c.path = [...(fromOut ? [DOOR_IN] : []), ...findPath(fromOut ? DOOR_IN : c, toOut ? DOOR_IN : t, this.up), ...(toOut ? [t] : [])];
+			const via = k === 'client' && (fromOut || toOut) ? [CLIENT_WAY] : [];
+			const stops = [...via, toOut ? DOOR_IN : t];
+			let at: G = fromOut ? DOOR_IN : c;
+			c.path = fromOut ? [DOOR_IN] : [];
+			for (const to of stops) { c.path.push(...findPath(at, to, this.up)); at = to; }
+			if (toOut) c.path.push(t);
 			// хто заходить разом (повернулись з вихідного) — по одному, а не купою в одній точці
 			if (fromOut) c.wait = 0.55 * queue++;
 			c.enter = fromOut && k === 'client';
@@ -464,15 +471,23 @@ export class Office {
 		return { x: this.TX + p.x * this.S, y: this.TY + (p.y - SPRITE_H - 6) * this.S };
 	}
 
-	private get clientAngry() { return this.input.speaking.includes('client') && (this.input.clientMood ?? 0) < 60; }
+	/** Бадьорій команді він поступається: злий значок над словами «ви такі позитивні» казав би навпаки. */
+	private get clientAngry() { return this.input.vibe !== 'fresh' && this.input.speaking.includes('client') && (this.input.clientMood ?? 0) < 60; }
 
-	/** Кого видно в кімнаті й де саме (CSS-пікселі) — щоб бабли нікого не затуляли. */
-	people(): { who: SpriteId; box: Rect }[] {
-		const out: { who: SpriteId; box: Rect }[] = [];
+	/** Клієнт ще йде від дверей до столу: говорити почне, коли стане. */
+	get clientWalking(): boolean {
+		const c = this.pos.client;
+		return this.input.clientInOffice && (c.gx !== c.tx || c.gy !== c.ty);
+	}
+
+	/** Кого видно в кімнаті й де саме (CSS-пікселі), разом з підписом — щоб бабли нікого не затуляли. */
+	people(): { who: SpriteId; box: Rect; tag?: Rect }[] {
+		const out: { who: SpriteId; box: Rect; tag?: Rect }[] = [];
+		const tags = this.tags();
 		for (const who of Object.keys(this.pos) as SpriteId[]) {
 			if (doorVis(this.pos[who]) < 0.3) continue;
 			const p = this.feet(who), X = (x: number) => this.TX + x * this.S, Y = (y: number) => this.TY + y * this.S;
-			out.push({ who, box: { l: X(p.x - 9), t: Y(p.y - SPRITE_H - 2 - (who === 'client' && this.clientAngry ? 13 : 0)), r: X(p.x + 9), b: Y(p.y + 2) } });
+			out.push({ who, box: { l: X(p.x - 9), t: Y(p.y - SPRITE_H - 2 - (who === 'client' && this.clientAngry ? 13 : 0)), r: X(p.x + 9), b: Y(p.y + 2) }, tag: tags.find((t) => t.who === who)?.box });
 		}
 		return out;
 	}
@@ -2045,30 +2060,40 @@ export class Office {
 		this.o.globalAlpha = 1;
 	}
 
+	private get labelSize() { return Math.max(10, Math.min(13, 4 * this.S)); }
+
+	/** Де стоять підписи: під ногами, а якщо двоє поруч — нижчий ще нижче, щоб обидва читались. */
+	private tags(): { who: SpriteId; name: string; vis: number; box: Rect }[] {
+		const fs = this.labelSize;
+		this.ctx.font = `${fs}px Tiny5, Onest, system-ui, sans-serif`;
+		const out: { who: SpriteId; name: string; vis: number; box: Rect }[] = [];
+		// Хто за дверима — без підпису; на порозі підпис тане разом з людиною. Клієнт підписаний, лише коли став: дорогою він минає інших.
+		const seen = (Object.keys(this.pos) as SpriteId[]).filter((k) => doorVis(this.pos[k]) > 0 && !(k === 'client' && this.pos.client.path?.length));
+		for (const [who, p] of seen.map((k) => [k, this.feet(k)] as const).sort((a, b) => a[1].y - b[1].y)) {
+			const name = who === 'client' ? 'Клієнт' : ROLE_NAME[who];
+			const w = this.ctx.measureText(name).width + 10, x = this.TX + p.x * this.S;
+			const box = { l: x - w / 2, r: x + w / 2, t: this.TY + (p.y + 7) * this.S - fs * 0.75, b: 0 };
+			for (const o of out) if (box.l < o.box.r && box.r > o.box.l && box.t < o.box.b + 1 && box.t + fs * 1.5 > o.box.t) box.t = o.box.b + 1;
+			box.b = box.t + fs * 1.5;
+			out.push({ who, name, vis: doorVis(this.pos[who]), box });
+		}
+		return out;
+	}
+
 	/** Підписи — уже в екранних пікселях, чітким шрифтом. */
 	private labels() {
 		const c = this.ctx;
 		c.setTransform(this.DPR, 0, 0, this.DPR, 0, 0);
 		c.textAlign = 'center';
 		c.textBaseline = 'middle';
-		const fs = Math.max(10, Math.min(13, 4 * this.S));
-		c.font = `${fs}px Tiny5, Onest, system-ui, sans-serif`;
-		// Хто за дверима — без підпису; на порозі підпис тане разом з людиною.
-		const items: [string, P, number][] = [];
-		for (const k of ['strategist', 'copywriter', 'designer', 'client'] as SpriteId[]) {
-			const v = doorVis(this.pos[k]);
-			if (v > 0) items.push([k === 'client' ? 'Клієнт' : ROLE_NAME[k], this.feet(k), v]);
-		}
-		for (const [name, p, v] of items) {
-			c.globalAlpha = v;
-			const x = this.TX + p.x * this.S, y = this.TY + (p.y + 7) * this.S;
-			const w = c.measureText(name).width + 10;
+		for (const { name, vis, box } of this.tags()) {
+			c.globalAlpha = vis;
 			c.fillStyle = 'rgba(30,20,16,.82)';
 			c.beginPath();
-			c.roundRect(x - w / 2, y - fs * 0.75, w, fs * 1.5, 3);
+			c.roundRect(box.l, box.t, box.r - box.l, box.b - box.t, 3);
 			c.fill();
 			c.fillStyle = '#fbefd9';
-			c.fillText(name, x, y + 0.5);
+			c.fillText(name, (box.l + box.r) / 2, (box.t + box.b) / 2 + 0.5);
 		}
 		c.globalAlpha = 1;
 	}

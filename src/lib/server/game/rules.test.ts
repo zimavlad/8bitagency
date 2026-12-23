@@ -3,9 +3,9 @@ import type { ClientVerdict, CoreCard } from '$lib/types';
 import { needOf } from '$lib/picks';
 import { clientCard, systemFor } from './characters';
 import { DEMO } from './demo';
-import { guessKiller, guessState, nameAllowed } from './idea';
-import { fitMix, mixSize, mixText, normClient, normIdeas, normJudge, normNaming, normPositioning, prompt, spoken, vibeText, type ClientAsk, type Pos } from './steps';
-import { countWord, numbersFit, partingLine, vibeLine } from './vibe';
+import { culprit, guessKiller, guessState, nameAllowed } from './idea';
+import { fitMix, mixSize, mixText, normClient, normIdeas, normJudge, normNaming, normPositioning, normRename, prompt, spoken, vibeText, type ClientAsk, type Pos } from './steps';
+import { countTail, countWord, hintLine, hinted, namesCount, numbersFit, partingLine, pushedLine, said, vibeLine } from './vibe';
 
 const POS: Pos = { positioning: 'Для своїх', role: 'сусід', enemy: 'нудьга' };
 const card = (p: Partial<CoreCard> = {}): CoreCard => ({ positioning: 'Для своїх', idea: 'Дошка сорому: вішаємо найгірший відгук у рамку', how: 'Біля входу висить відгук', name: 'Без понтів', slogan: 'Лаяли? Виправили', ...p }) as CoreCard;
@@ -29,6 +29,68 @@ describe('слова клієнта про команду', () => {
 		expect(numbersFit('Візьміть хоч чотири.', 2, 5)).toBe(false);
 		expect(numbersFit('Візьміть 4.', 2, 5)).toBe(false);
 		expect(numbersFit('Вдвічі веселіші, ніж учора.', 2, 5)).toBe(true);
+	});
+
+	it('кожна готова репліка називає саме те число, і про пару — без загальної кількості', () => {
+		for (const vibe of ['fresh', 'normal', 'tired'] as const) for (let n = 1; n <= 7; n++) for (const pair of [false, true]) {
+			if (pair && n < 4) continue;
+			const need = needOf(pair ? n - 1 : n, vibe);
+			for (let i = 0; i < 60; i++) {
+				const line = vibeLine(vibe, need, n, 'm', `p${i}`, pair);
+				expect(numbersFit(line, need, n, pair), line).toBe(true);
+				expect(namesCount(line, need, n, pair), line).toBe(true);
+				const full = `${line} ${countTail(need, n, pair)} ${hintLine(`h${i}`)}`;
+				expect(numbersFit(full, need, n, pair), full).toBe(true);
+				expect(hinted(full)).toBe(true);
+			}
+		}
+	});
+
+	it.each<[string, number, number, boolean, boolean]>([
+		// відмінки
+		['Без двох правок не піду.', 2, 5, false, true],
+		['Зробіть хоч щось із трьох.', 2, 5, false, false],
+		// загальна кількість — лише після «з»
+		['Візьміть дві з пʼяти.', 2, 5, false, true],
+		['Візьміть дві з чотирьох.', 2, 5, false, false],
+		['Зробіть пʼять.', 2, 5, false, false],
+		// решта — лише поруч із «дарую»
+		['Одну дарую, решту робіть.', 4, 5, false, true],
+		['Візьміть одну, решту дарую.', 4, 5, false, false],
+		['Три пробачу, але решту зробіть.', 2, 5, false, true],
+		['Зробіть три, решту забули.', 2, 5, false, false],
+		// «усе», коли обовʼязкові не всі
+		['Сонні ви. Робіть усе.', 3, 5, false, false],
+		['Без дискусій: усе.', 4, 5, false, false],
+		['Усе не прошу. Дві зробіть.', 2, 5, false, true],
+		['Дві, і все.', 2, 5, false, true],
+		['Усі ви позіхаєте. Тоді чотири.', 4, 5, false, true],
+		// серйозна й «по одній від кожного» — не про кількість
+		['Дві, і хоч одна серйозна.', 2, 5, false, true],
+		['Дві, по одній від кожного.', 2, 5, true, true],
+		// удвох: ні «з пʼяти», ні «одну дарую»
+		['Три з чотирьох.', 3, 4, true, false],
+		['Одну дарую.', 3, 4, true, false]
+	])('«%s» (треба %i з %i, удвох: %s) — %s', (line, need, n, pair, ok) => expect(numbersFit(line, need, n, pair)).toBe(ok));
+
+	it('та сама репліка з іншим числом — повтор, і набір обирає іншу', () => {
+		expect(said('Не сяєте, але й не падаєте. Три зробіть, решту я переживу.', ['Не сяєте, але й не падаєте. Дві зробіть, решту я переживу. Самі дрібниці не рахую.'])).toBe(true);
+		for (const [vibe, need, n, pair] of [['fresh', 2, 5, false], ['normal', 3, 5, false], ['tired', 5, 5, false], ['tired', 4, 5, false], ['fresh', 2, 5, true], ['normal', 3, 5, true], ['tired', 3, 5, true]] as const) {
+			const used: string[] = [];
+			// Пʼять кіл за бриф — найбільше, що буває: три з правками до платформи й два до реклами.
+			for (let i = 0; i < 5; i++) {
+				const line = vibeLine(vibe, need, n, 'f', `r${i}`, pair, used);
+				expect(said(line, used), line).toBe(false);
+				used.push(line);
+			}
+		}
+	});
+
+	it('жодної не взяв — «решти» нема; дописав сам — у своєму роді', () => {
+		for (let i = 0; i < 20; i++) {
+			expect(partingLine(true, 'm', `n${i}`, true)).not.toMatch(/решт|[{}|]/);
+			expect(pushedLine('f', `n${i}`)).not.toMatch(/дописав |доповнив |сам\.|[{}|]/);
+		}
 	});
 
 	it('на порозі говорить у своєму роді', () => {
@@ -123,7 +185,62 @@ describe('промпти', () => {
 	});
 });
 
+describe('завдання не суперечать самі собі', () => {
+	const ask: ClientAsk = { items: [], stage: 'core', round: 3, last: true, gender: 'm' };
+	it('останнє коло: зроблене на його прохання, без «вигадай інше»', () => {
+		const t = prompt.client({ ...ask, asked: ['лого більше', 'золота рамка'], done: ['лого більше'] });
+		expect(t).toMatch(/зробила на твоє прохання:\n- лого більше/);
+		expect(t).not.toMatch(/золота рамка|вигадай інше/);
+		expect(prompt.client(ask)).not.toContain('на твоє прохання');
+	});
+	it('назву, яку клієнт сам просить, не забороняємо; решту відкинутих — так', () => {
+		const t = prompt.rename('клієнт', ['Назву замініть на «Тепло»'], POS, false, 'Свої', 'Поруч', '', '', ['Тепло', 'Чужі']);
+		expect(t).toContain('Відкинутих назв не повертай: «Чужі».');
+	});
+	it('удвох: скільки всього правок, не кажемо', () => {
+		expect(vibeText('normal', 3, 5, 'm', true)).toMatch(/обовʼязкові 3 \(скажи словом: «три»/);
+		expect(vibeText('normal', 3, 5, 'm', true)).not.toContain('з 5');
+	});
+	it('числа мало — просимо сказати й про серйозну', () => {
+		expect(vibeText('normal', 3, 5, 'm', false, true)).toContain('дрібницями не відбудуться');
+		expect(vibeText('normal', 3, 5, 'm')).not.toContain('дрібницями');
+	});
+	it('клієнт — той, хто є в брифі, а не завжди власник', () => {
+		const c = { name: 'Андрій', role: 'директор з продажу', gender: 'm', business: 'забудовник', archetype: 'х', voice: '' } as never;
+		expect(clientCard(c, 'бриф')).toContain('Ти — Андрій, директор з продажу.');
+		expect(clientCard(c, 'бриф')).not.toContain('власник');
+	});
+	it('страх не викреслює предмет ідеї', () => {
+		expect(prompt.rename('клієнт', ['х'], POS, false, 'Свої', 'Поруч')).toContain('якщо це сам предмет ідеї, предмет лишається');
+		expect(mixText({ empty: 0, dumb: 0, serious: 1 })).toContain('Замінити можна слово, а не саму річ');
+	});
+});
+
+describe('котра правка на штампі', () => {
+	const taken = [{ text: 'Лого більше', kind: 'air' }, { text: 'Допишіть слово «преміум»', kind: 'fear' }, { text: 'Додайте золоту рамку', kind: 'fear' }];
+	it('та, чиї слова тепер у картці; нічого не змінилось — перша взята', () => {
+		expect(culprit(card(), card({ idea: 'Дошка сорому в золотій рамці' }), taken)).toBe('Додайте золоту рамку');
+		expect(culprit(card(), card({ slogan: 'Преміум і крапка' }), taken)).toBe('Допишіть слово «преміум»');
+		expect(culprit(card(), card(), taken)).toBe('Лого більше');
+	});
+	it('слів не впізнати — перша, що взагалі про тексти', () => {
+		expect(culprit(card(), card({ slogan: 'Зовсім інше' }), taken)).toBe('Допишіть слово «преміум»');
+	});
+});
+
+describe('класика реклами', () => {
+	const add = (text: string) => normClient({ opening: '', reaction: 'Х', mood: 40, demands: [{ text, say: 'с', kind: 'air', again: 0 }] }, 'content', false, { classic: 's' }).demands.length - 1;
+	it('«реакція» й телефон у руці — ще не класика, а номер на банері — вже так', () => {
+		for (const x of ['Реакцію людини зробіть живішою', 'Людина з телефоном у руці хай усміхнеться', 'Номер кадру приберіть']) expect(add(x), x).toBe(1);
+		for (const x of ['Номер телефону через увесь банер', 'Телефон на пів банера', 'Слово «АКЦІЯ»', 'QR-код', 'Пʼять зірок поставте']) expect(add(x), x).toBe(0);
+	});
+});
+
 describe('відповіді команди', () => {
+	it('рядок «як живе» не рубаємо на півслові', () => {
+		const how = `${'Книжечка їздить із валізою, і кожен митник дописує туди рядок від себе. '.repeat(2)}Далі.`;
+		expect(normRename({ changed: true, idea: 'х', how, name: 'Свої', slogan: 'с' }, 'Свої', 'с').how).toBe(how);
+	});
 	it('менше трьох ідей — добираємо з чернеток, але не ту саму; не вийшло — помилка кроку', () => {
 		const ideas = [{ idea: 'Дошка сорому', how: 'х', why: '' }, { idea: 'Стілець для чекання', how: 'х', why: '' }];
 		expect(normIdeas({ ideas, variants: ['дошка ганьби', 'банка за слова'] }).ideas.map((x) => x.idea)).toEqual(['Дошка сорому', 'Стілець для чекання', 'банка за слова']);

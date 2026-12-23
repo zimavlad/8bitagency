@@ -13,6 +13,8 @@ export const actions = {
 		const who = `owner:${addressOf(event)}`;
 		if (locked(who)) return fail(429, { error: LOCKED });
 		const form = await request.formData();
+		// Ще раз, уже без очікувань до самого noteMiss: пачка одночасних спроб інакше пройшла б повз лічильник.
+		if (locked(who)) return fail(429, { error: LOCKED });
 		if (!checkOwnerKey(String(form.get('key') ?? ''))) {
 			noteMiss(who);
 			log('warn', 'owner_wrong_key');

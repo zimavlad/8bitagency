@@ -25,7 +25,10 @@
 	// Вікно біля кліку, але в межах сцени.
 	const W = 270;
 	const left = $derived(Math.max(8, Math.min(x - W / 2, w - W - 8)));
-	const top = $derived(y > h * 0.55 ? Math.max(8, y - 230) : Math.min(y + 16, h - 200));
+	/** h — видима висота сцени: на телефоні знизу шторка. Висоту вікна міряємо: у людини воно вдвічі вище, ніж у кавоварки. */
+	let tall = $state(0);
+	const PAD = 8;
+	const top = $derived(Math.max(PAD, Math.min(y + 16, h - tall - PAD)));
 
 	async function perk(kind: 'coffee' | 'pizza' | 'praise') {
 		const ok = await live.gameAction({ action: 'perk', kind, role: role ?? undefined });
@@ -37,7 +40,7 @@
 </script>
 
 <div class="pop-back" role="presentation" onclick={onClose}></div>
-<div class="pv panel pop" style:left="{left}px" style:top="{top}px" style:width="{W}px" role="dialog" aria-label="Що можна зробити">
+<div class="pv panel pop" style:left="{left}px" style:top="{top}px" style:width="{W}px" style:max-height="{Math.max(120, h - PAD * 2)}px" bind:offsetHeight={tall} role="dialog" aria-label="Що можна зробити">
 	{#if role && stats}
 		<header>
 			<Avatar who={role} size={40} />
@@ -91,6 +94,8 @@
 		padding: 10px 12px 12px;
 		display: grid;
 		gap: 8px;
+		overflow: auto;
+		overscroll-behavior: contain;
 	}
 	header {
 		display: flex;

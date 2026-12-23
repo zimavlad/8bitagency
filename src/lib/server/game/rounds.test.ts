@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { REP_BY_IDEA, REP_GIVEUP, REP_OWN, type Brief, type Burnout } from '$lib/types';
+import { REP_BY_IDEA, REP_GIVEUP, REP_OWN, ROLES, type Brief, type Burnout } from '$lib/types';
 import { needOf, needsCringe } from '$lib/picks';
 import type { CallOptions, RequestParams } from '../model/client';
 import { FakeModel } from '../model/fake';
@@ -137,14 +137,17 @@ describe('вигляд команди вирішує, скільки право�
 			const { run } = mk((p, o) => {
 				if (!isClient(o)) return undefined;
 				const n = Number(/рівно (\d)/.exec(last(p))?.[1] ?? 1), serious = Number(/- (\d) — «серйозна»/.exec(last(p))?.[1] ?? 0);
-				return { ...turn('f'.repeat(serious) + 'a'.repeat(n - serious)), vibe_line };
+				return { ...turn('f'.repeat(serious) + 'a'.repeat(n - serious)), vibe_line: vibe_line.replace('{K}', /скажи словом: «(.)/.exec(last(p))?.[1] === 'д' ? 'Дві' : 'Три') };
 			}, NORMAL);
 			await clientTurn(run, 1);
 			const v = run.state.verdicts[0];
 			run.drop();
 			return v.vibeLine;
 		};
-		expect(await say('Нормальні у вас лиця. Працюйте.')).toBe('Нормальні у вас лиця. Працюйте.');
+		// Сказав і число, і про серйозну — ні слова не міняємо.
+		expect(await say('Лиця нормальні. {K}, і хоч одна серйозна.')).toMatch(/^Лиця нормальні\. (Дві|Три), і хоч одна серйозна\.$/);
+		// Про людей сказав, а число забув — його слова лишаються, число дописане.
+		expect(await say('Нормальні у вас лиця. Працюйте.')).toMatch(/^Нормальні у вас лиця\. Працюйте\. (Дві|Три) обовʼязково\. .*(дрібниц|серйозн)/);
 		expect(await say('Зробіть сім і йдіть.')).not.toContain('сім');
 	});
 
@@ -158,6 +161,126 @@ describe('вигляд команди вирішує, скільки право�
 		const [a, b] = [await work(FRESH), await work(TIRED)];
 		expect(a.length).toBe(b.length);
 		expect(a).toEqual(b);
+	});
+});
+
+describe('клієнта не почули', () => {
+	const only = (kinds: string, team = NORMAL, brief = inboxFor(1, 15)[0]) => { let n = 0; return mk((_, o) => (isClient(o) && !o.who.includes('judge') && n < 9 ? turn(kinds, `коло${++n}`) : undefined), team, brief); };
+
+	it('удруге — він дописує обовʼязкове сам, і воно йде в роботу; більше кіл не стає', async () => {
+		const { run, model } = only('aqaff');
+		await clientTurn(run, 1);
+		expect(run.state.verdicts[0]).toMatchObject({ rounds: 3, need: 3 });
+		expect(run.state.verdicts[0].extra).toBeUndefined();
+		run.decide({ action: 'retry', picks: [0] });
+		await clientTurn(run, 2);
+		expect(run.state.verdicts[0].forced).toBeUndefined();
+		const v = run.state.verdicts[1];
+		// Вікно знає наперед: коло додано, ще одного не буде.
+		expect(v).toMatchObject({ round: 2, rounds: 4, extra: true });
+		const mine = [v.demands.length - 5];
+		expect(run.decide({ action: 'retry', picks: mine })).toBeNull();
+		await clientTurn(run, 3);
+		const after = run.state.verdicts[1];
+		expect(after.satisfied).toBe(false);
+		expect(after.forced!.length).toBeGreaterThan(0);
+		expect(after.picked).toEqual([...mine, ...after.forced!].sort((a, b) => a - b));
+		expect(after.picked!.length).toBeGreaterThanOrEqual(after.need!);
+		expect(after.forced!.some((i) => after.cringe!.includes(i))).toBe(true);
+		const work = model.requests.filter((r) => r.purpose === 'rework').map((r) => last(r.params)).join('\n');
+		for (const i of after.forced!) expect(work).toContain(after.demands[i]);
+		expect(run.state.log.some((l) => l.who === 'client' && /список|дописав|дописала/.test(l.text))).toBe(true);
+		run.decide({ action: 'retry', picks: [0] });
+		await clientTurn(run, 4);
+		expect(run.state.verdicts[3]).toMatchObject({ verdict: 'ok', round: 4, rounds: 4 });
+		run.drop();
+	});
+
+	it('ігнорувати його не вигідніше, ніж брати рівно стільки, скільки сказано', async () => {
+		// Скільки серйозних правок дійшло до ідеї за платформу: хто щоразу бере одну дрібницю і хто бере обовʼязкове.
+		const taken = async (lazy: boolean, id: string) => {
+			const { run } = mk(undefined, NORMAL, inboxFor(1, 15)[0], id);
+			await until(run, () => {
+				const v = run.state.verdicts.at(-1);
+				if (run.state.phase !== 'client_decision_core' || !v) return false;
+				if (v.verdict === 'ok') return true;
+				const order = v.demands.map((_, i) => i).sort((a, b) => Number(v.cringe!.includes(a)) - Number(v.cringe!.includes(b)));
+				const need = v.needCringe ? [...order.slice(0, v.need! - 1), order.at(-1)!] : order.slice(0, v.need);
+				run.decide({ action: 'retry', picks: lazy ? order.slice(0, 1) : need });
+				return false;
+			});
+			const n = run.state.verdicts.flatMap((v) => (v.picked ?? []).filter((i) => v.cringe!.includes(i))).length;
+			const stress = ROLES.reduce((a, r) => a + run.state.agents[r].burnout, 0);
+			run.drop();
+			return { n, stress };
+		};
+		let lazy = 0, fair = 0, lazyStress = 0, fairStress = 0;
+		for (let i = 0; i < 12; i++) {
+			const a = await taken(true, `lz${i}`), b = await taken(false, `lz${i}`);
+			lazy += a.n; fair += b.n; lazyStress += a.stress; fairStress += b.stress;
+		}
+		expect(lazy).toBeGreaterThanOrEqual(fair);
+		expect(lazyStress).toBeGreaterThan(fairStress);
+	});
+
+	it('відкинули обидві з пари, що суперечить, — вертається лише його половина', async () => {
+		const big = inboxFor(1, 80)[0];
+		const four = {
+			opening: 'Ну.', vibe_line: '', reaction: 'Х', mood: 45, clash: [1, 2],
+			demands: [['слоган коротший', 'fear', 'me'], ['слоган довший', 'fear', 'other'], ['тінь знаку', 'air', 'me'], ['фон темніший', 'air', 'other']].map(([text, kind, who]) => ({ text, say: text, kind, who, again: 0 }))
+		};
+		let n = 0;
+		const { run, model } = mk((_, o) => (isClient(o) && n++ === 0 ? four : undefined), NORMAL, big);
+		await clientTurn(run, 1);
+		run.decide({ action: 'retry', picks: [2] });
+		await clientTurn(run, 2);
+		const next = clientPrompts(model)[1];
+		const back = next.slice(next.indexOf('Повтори кожну зліше'));
+		expect(back).toContain('слоган коротший');
+		expect(back).not.toContain('слоган довший');
+		expect(next).toMatch(/більше не згадуй:\n- слоган довший/);
+		run.drop();
+	});
+
+	it('узяв рівно стільки, скільки він сказав, і лишився винен — неможливо: про серйозну він каже сам', async () => {
+		for (const [kinds, team] of [['aqaff', NORMAL], ['aaaaf', TIRED], ['aaf', NORMAL], ['aff', NORMAL], ['aaaa', TIRED]] as const) {
+			const { run } = only(kinds, team);
+			await clientTurn(run, 1);
+			const v = run.state.verdicts[0];
+			const safe = kinds.length - v.cringe!.length;
+			expect(/дрібниц|серйозн/.test(v.vibeLine!), `${kinds}: ${v.vibeLine}`).toBe(!!v.needCringe && v.need! <= safe);
+			run.drop();
+		}
+	});
+
+	it('мораль і бічна панель не видають вирок, поки гравець не відповів', async () => {
+		let run!: Run;
+		let was: number[] = [];
+		// Мораль у мить, коли клієнта вже питають: усе, що зміниться звідси до відповіді гравця, — підказка наперед.
+		run = mk((_, o) => {
+			if (!isClient(o) || was.length) return undefined;
+			was = ROLES.map((r) => run.state.agents[r].morale);
+			return turn('aqaff');
+		}, NORMAL, inboxFor(1, 15)[0]).run;
+		await clientTurn(run, 1);
+		expect(ROLES.map((r) => run.state.agents[r].morale)).toEqual(was);
+		run.decide({ action: 'retry' });
+		await until(run, () => run.state.phase === 'player_core');
+		for (const [i, r] of ROLES.entries()) expect(run.state.agents[r].morale).toBeLessThan(was[i]);
+		run.drop();
+	});
+
+	it('останнє коло: у завданні — лише зроблене, кожне раз', async () => {
+		const { run, model } = only('aa', FRESH);
+		await clientTurn(run, 1);
+		run.decide({ action: 'retry', picks: [0] });
+		await clientTurn(run, 2);
+		run.decide({ action: 'retry', picks: [1] });
+		await clientTurn(run, 3);
+		const t = clientPrompts(model)[2];
+		expect(t).toMatch(/зробила на твоє прохання:\n- коло1 0\n- коло2 1\n/);
+		expect(t).not.toContain('вигадай інше');
+		run.drop();
 	});
 });
 
@@ -315,6 +438,33 @@ describe('стан ідеї й репутація', () => {
 		expect(r.first?.idea).toBe(run.state.first!.idea);
 		expect(r.paid).toBe(run.state.brief.fee);
 		expect(model.requests.filter((x) => x.who.endsWith('judge'))).toHaveLength(1);
+	});
+
+	it('ідея слово в слово та сама — «нічого не лишилось» не буває, хоч би що сказав суддя', async () => {
+		const { run } = mk((_, o) => (idea(o) ? { ...turn(''), demands: [{ text: 'Слоган замініть на «Найкращі з 1998 року»', say: 'Найкращі!', kind: 'fear', again: 0 }] } : o.who.endsWith('judge') ? { state: 'gone', line: 0 } : undefined), NORMAL, inboxFor(1, 15)[0]);
+		const r = await finish(run, (_, n) => [...Array(n).keys()]);
+		expect(run.state.elements.idea!.text).toBe(run.state.first!.idea);
+		expect(r).toMatchObject({ ideaState: 'crippled', repDelta: REP_BY_IDEA.crippled });
+	});
+
+	it('убивцю шукаємо серед узятих правок, а не серед жартів з порога', async () => {
+		const { run, model } = mk((_, o) => (idea(o) ? { ...turn(''), opening: 'Моя мама плакала.', demands: FEARS } : undefined));
+		await finish(run, (_, n) => [...Array(n).keys()]);
+		const ask = last(model.requests.find((x) => x.who.endsWith('judge'))!.params);
+		expect(ask).toContain(FEARS[0].text);
+		expect(ask).not.toContain('Моя мама плакала');
+	});
+
+	it('свій бриф: правка про колір знака — справа дизайнера, і колір саме той', async () => {
+		const { run, model } = mk(undefined, NORMAL, { ...inboxFor(1, 40)[0], custom: true });
+		await until(run, () => run.state.phase === 'client_core');
+		const before = structuredClone(run.state.elements);
+		run.decide({ action: 'feedback', notes: ['зробіть лого синім'] });
+		await until(run, () => run.state.phase === 'player_core');
+		expect(model.requests.filter((r) => r.purpose === 'rework').map((r) => r.who.split(':')[1])).toEqual(['designer']);
+		expect(run.state.elements).toMatchObject({ idea: before.idea, name: before.name, slogan: before.slogan });
+		expect(run.state.elements.logo!.text).toContain('синій');
+		run.drop();
 	});
 
 	it('суддя впав — рахує код, бриф іде далі', async () => {

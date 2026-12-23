@@ -169,6 +169,9 @@ function drawStamp(ctx: Ctx, text: string, cx: number, cy: number, w: number, ma
 	return h;
 }
 
+/** Гасло гри — про правки, що вбивають ідею; під ідеєю, яка вціліла, воно було б неправдою. */
+export const caseCaption = (s?: IdeaState) => (s === 'alive' ? 'Ідея була геніальна. І пережила всі кола правок.' : GAME_SLOGAN);
+
 export function drawCase(ctx: Ctx, o: CaseImage) {
 	frame(ctx, 0, 0, IMAGE_W, IMAGE_H, C.bg, C.edge, C.line);
 	ctx.textBaseline = 'top';
@@ -208,7 +211,7 @@ export function drawCase(ctx: Ctx, o: CaseImage) {
 	ctx.textAlign = 'center';
 	ctx.fillStyle = C.text;
 	ctx.font = `400 32px ${PIXEL}`;
-	ctx.fillText(GAME_SLOGAN, IMAGE_W / 2, 684);
+	ctx.fillText(caseCaption(o.ideaState), IMAGE_W / 2, 684);
 	ctx.fillStyle = C.gold;
 	ctx.font = `400 26px ${PIXEL}`;
 	ctx.fillText(GAME_ADDRESS, IMAGE_W / 2, 730);

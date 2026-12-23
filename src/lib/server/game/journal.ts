@@ -11,7 +11,7 @@ import type { EventPlan } from './events';
  */
 
 /** Піднімати, коли в сценарії міняється порядок чи назви викликів: старі журнали тоді повертають бриф у вхідні. */
-export const JOURNAL_VERSION = 2;
+export const JOURNAL_VERSION = 3;
 /** Стільки днів чекаємо гравця, що пішов посеред брифу; далі бриф просто повернеться у вхідні. */
 const KEEP_DAYS = 7;
 
@@ -66,6 +66,8 @@ export type RunEntry =
 	| KeyedEntry
 	| { k: 'decide'; phase: RunPhase; d: Turn }
 	| { k: 'adjust'; stress: Partial<Record<Role, number>>; morale: Partial<Record<Role, number>> }
+	/** Крок (його ключ) не вдався і чекав гравця. Поки він не вдасться, кинути бриф — не провина гравця, і після перезапуску теж. */
+	| { k: 'halt'; step: string }
 	/** Посеред брифу купили генератор. */
 	| { k: 'power' };
 export type StartEntry = { k: 'start'; v: number; id: string; at: string; brief: Brief; seed: RunSeed };

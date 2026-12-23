@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Ledger } from '$lib/types';
+import { log } from './log';
 
 /**
  * Рахунки API — один на весь сервер: усі гравці витрачають ті самі гроші Claude і Gemini.
@@ -30,10 +31,15 @@ export function ledger(dataDir = dir): Ledger {
 
 function save() {
 	if (!cache) return;
-	mkdirSync(dir, { recursive: true });
-	const tmp = `${file()}.tmp`;
-	writeFileSync(tmp, JSON.stringify(cache, null, 1));
-	renameSync(tmp, file());
+	try {
+		mkdirSync(dir, { recursive: true });
+		const tmp = `${file()}.tmp`;
+		writeFileSync(tmp, JSON.stringify(cache, null, 1));
+		renameSync(tmp, file());
+	} catch (e) {
+		// Диск повний — рахунок лишається в памʼяті. Помилка тут зірвала б крок, за який уже заплачено.
+		log('error', 'ledger_save_failed', { msg: String(e).slice(0, 200) });
+	}
 }
 
 export function spendLedger(provider: 'claude' | 'gemini', usd: number) {

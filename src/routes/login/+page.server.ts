@@ -11,6 +11,8 @@ export const actions = {
 		const who = `login:${addressOf(event)}`;
 		if (locked(who)) return fail(429, { error: LOCKED });
 		const form = await request.formData();
+		// Ще раз, уже без очікувань до самого noteMiss: пачка одночасних спроб інакше пройшла б повз лічильник.
+		if (locked(who)) return fail(429, { error: LOCKED });
 		if (!checkPassword(String(form.get('password') ?? ''))) {
 			noteMiss(who);
 			return fail(401, { error: 'Не той пароль.' });

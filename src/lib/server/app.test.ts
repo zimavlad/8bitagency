@@ -127,8 +127,12 @@ describe('ліміти на старті брифу', () => {
 
 	it('денну суму сервера не обходять ні нова кука, ні власник', async () => {
 		noteSpend(9.5);
+		// Кинуті в попередніх тестах брифи теж дали свою оцінку; відмова на старті не додає нічого.
+		const usd = () => JSON.parse(readFileSync(join(dir, 'limits.json'), 'utf8')).usd;
+		const before = usd();
+		expect(before).toBeGreaterThanOrEqual(9.5);
 		for (const owner of [false, true]) expect((await start(pid(), owner)).j).toEqual({ code: 'server_cap', error: 'Денний ліміт сервера вичерпано. Нові брифи завтра.' });
-		expect(JSON.parse(readFileSync(join(dir, 'limits.json'), 'utf8')).usd).toBe(9.5);
+		expect(usd()).toBe(before);
 		resetLimits(mkdtempSync(join(tmpdir(), 'limits-')));
 	});
 });

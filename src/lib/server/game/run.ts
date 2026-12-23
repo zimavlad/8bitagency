@@ -16,17 +16,17 @@ import { chance, pickSome } from './chance';
 import { qualityOf } from './checks';
 import type { EventPlan } from './events';
 import { fake } from './fake';
-import { concerns, guessKiller, guessState, nameAllowed, sameText, untouched } from './idea';
+import { concerns, culprit, guessKiller, guessState, nameAllowed, sameText, untouched } from './idea';
 import type { CallEntry, ImageEntry, KeyedEntry, RunEntry, Turn } from './journal';
 import { cardOf } from '$lib/case';
-import { energyOf, needFor, needsCringe, pickMood, vibeOf } from '$lib/picks';
+import { completePicks, energyOf, needFor, needsCringe, needsHint, pickMood, vibeOf, type PickRule } from '$lib/picks';
 import { indexFor, search } from './kb';
 import {
-	ADD_POOL, AIR_POOL, FEAR_POOL, GPT_HABIT, GPT_QUESTION, SCHEMA, TV_POOL, StepError, briefBlock, fitMix, guide, mixSize, normAdviser, normClient, normContent, normGpt, normHuddle, normIdeas,
-	normJudge, normLogo, normLogos, normNaming, normPositioning, normRead, normRename, normReposition, normReview, pairSchema, parseJson, prompt, readText, relogoSchema, request, reworkSchema, spoken, voiced,
+	ADD_POOL, AIR_CONTENT_POOL, AIR_POOL, FEAR_POOL, GPT_HABIT, GPT_QUESTION, SCHEMA, TV_POOL, StepError, briefBlock, fitMix, guide, mixSize, normAdviser, normClient, normContent, normGpt, normHuddle, normIdeas,
+	normJudge, normLogo, normLogos, normNaming, normPositioning, normRead, normRename, normReposition, normReview, pairSchema, parseJson, prompt, readText, relogoSchema, request, reworkSchema, spoken,
 	type ClientTurn, type Idea, type Mix, type Msg, type Pos, type Read, type Returned
 } from './steps';
-import { numbersFit, partingLine, vibeLine } from './vibe';
+import { countTail, hintLine, hinted, namesCount, numbersFit, partingLine, pushedLine, said, vibeLine } from './vibe';
 
 export interface Models {
 	agent: string;
@@ -58,6 +58,8 @@ export interface RunDeps {
 	onChange?: (run: Run) => void;
 	onFinish?: (run: Run) => void;
 	onSpend?: (provider: 'claude' | 'gemini', usd: number) => void;
+	/** Запит обірвали в дорозі: модель його тарифікує, а відповіді з ціною вже не буде. Оцінка — лише для денної межі. */
+	onUnseen?: (usd: number) => void;
 	/** Чи можна зараз витрачати: текст — чому ні. Питаємо перед кожним платним запитом. */
 	canSpend?: () => string | null;
 	/** Записати подію в журнал брифу. */
@@ -144,6 +146,9 @@ function failText(e: unknown, broken: boolean): string {
 	return status ? 'Модель не прийняла запит.' : 'Нема звʼязку з моделлю.';
 }
 
+/** Скільки приблизно коштує обірваний запит: творчий, звичайний, дрібний, картинка. */
+const UNSEEN_USD = { high: 0.3, medium: 0.1, low: 0.03, image: 0.05 };
+
 /** Перед мовчазною другою спробою. Без темпу (тести) не чекаємо. */
 const RETRY_MS = 1500;
 
@@ -200,6 +205,8 @@ export class Run {
 	private resume: (() => void)[] = [];
 	/** Кроки, що не вдались і чекають «Спробувати ще раз». */
 	private halted: (() => void)[] = [];
+	/** Ключі кроків, що хоч раз стали й досі не вдались. */
+	private failed = new Set<string>();
 	private thinking: Partial<Record<Role, Pick<AgentView, 'status' | 'doing'>>> = {};
 	/** Поки бриф відновлюється — записані події; null — наживо. */
 	private queue: RunEntry[] | null = null;
@@ -394,7 +401,7 @@ export class Run {
 		if (pair) serious = Math.max(serious, stage === 'content' && round === 1 ? 3 : 2);
 		const empty = Math.max(pair ? 2 - dumb : 0, n - serious - dumb);
 		const from = (pool: string[], k: number, tag: string) => pickSome(pool, k, `${this.id}:${tag}:${stage}:${round}`);
-		return { empty, dumb, serious, air: from(AIR_POOL, empty, 'air'), fear: from(FEAR_POOL, serious, 'fear'), tv: from(TV_POOL, 1, 'tv')[0], ...(stage === 'core' ? { add: from(ADD_POOL, Math.max(1, serious), 'add') } : {}) };
+		return { empty, dumb, serious, air: from(stage === 'core' ? AIR_POOL : AIR_CONTENT_POOL, empty, 'air'), fear: from(FEAR_POOL, serious, 'fear'), tv: from(TV_POOL, 1, 'tv')[0], ...(stage === 'core' ? { add: from(ADD_POOL, Math.max(1, serious), 'add') } : {}) };
 	}
 
 	/** Рівень 3: другий, без кого рішення нема. У своєму брифі вирішує лише гравець. */
@@ -536,6 +543,7 @@ export class Run {
 			if (this.state.result) return;
 			if (e.k === 'adjust') this.give(e.stress, e.morale);
 			else if (e.k === 'power') this.power(true);
+			else if (e.k === 'halt') this.failed.add(e.step);
 			else if (e.k === 'decide') {
 				const no = this.state.phase === e.phase ? this.accept(e.d) : `бриф на етапі ${this.state.phase}, а рішення для ${e.phase}`;
 				if (no) return this.collapse('replay_failed', new Error(`запис ${i}: ${no}`));
@@ -571,11 +579,15 @@ export class Run {
 		const deep = o.purpose === 'read' || o.purpose === 'core';
 		const mid = o.purpose === 'content' || o.purpose === 'rework';
 		const send = async (model: string) => {
-			const r = await this.deps.model.call(request({ model, system: o.system, messages, schema: o.schema, effort: deep ? 'high' : mid ? 'medium' : 'low', maxTokens: deep ? 16000 : mid ? 8000 : 4000 }), {
+			const effort = deep ? 'high' : mid ? 'medium' : 'low';
+			const r = await this.deps.model.call(request({ model, system: o.system, messages, schema: o.schema, effort, maxTokens: deep ? 16000 : mid ? 8000 : 4000 }), {
 				purpose: o.purpose,
 				who: `${this.id}:${o.who}`,
 				signal: this.abort.signal,
 				fake: o.fake
+			}).catch((e) => {
+				if (this.abort.signal.aborted && !this.deps.model.demo) this.deps.onUnseen?.(UNSEEN_USD[effort]);
+				throw e;
 			});
 			const usd = costUsd(r.model, r.usage);
 			spent.calls++;
@@ -610,6 +622,7 @@ export class Run {
 			this.state.calls += old.calls;
 			this.state.costUsd += old.usd;
 			this.trace.push({ t: old.t, purpose: o.purpose, who: o.who, model: old.model, prompt: old.prompt, response: old.text, stop: old.stop, ms: old.ms, usd: old.usd });
+			this.failed.delete(key);
 			if (old.error) throw new StepError(old.error);
 			return { value: o.take(parseJson(old.text)), text: old.text };
 		}
@@ -617,7 +630,7 @@ export class Run {
 		const spent = { calls: 0, usd: 0 };
 		let fix: Msg[] = [];
 		for (let tries = 1; ; tries++) {
-			await this.budget();
+			await this.budget(key);
 			const started = Date.now();
 			const save = (e: Partial<CallEntry>) => this.write({ k: 'call', key, t: new Date().toISOString(), model: o.model, prompt: lastUser(base), text: '', stop: null, ms: Date.now() - started, ...spent, ...e });
 			let text = '';
@@ -628,11 +641,14 @@ export class Run {
 				json = parseJson(text);
 				const value = o.take(json);
 				save({ model: r.model, text, stop: r.stopReason });
+				this.failed.delete(key);
 				const left = (o.quick ? 0 : this.pace) - (Date.now() - started);
 				if (left > 0) await new Promise((res) => setTimeout(res, left));
 				this.alive();
 				return { value, text };
 			} catch (e) {
+				// Бриф уже кинули: хай як назвалась помилка, чекати гравця нема чого.
+				this.alive();
 				if (isAbortError(e)) throw e;
 				log('warn', 'step_failed', { run: this.id, key, tries, ...errFields(e) });
 				if (o.soft) {
@@ -645,7 +661,7 @@ export class Run {
 					this.alive();
 					continue;
 				}
-				await this.halt(failText(e, !!text || e instanceof StepError), 'model');
+				await this.halt(failText(e, !!text || e instanceof StepError), 'model', key);
 				fix = [];
 				tries = 0;
 			}
@@ -653,12 +669,17 @@ export class Run {
 	}
 
 	/** Денний ліміт сервера: бриф чекає, нічого не губиться. */
-	private async budget() {
-		for (let no: string | null | undefined; (no = this.deps.canSpend?.()); ) await this.halt(no, 'limit');
+	private async budget(key: string) {
+		for (let no: string | null | undefined; (no = this.deps.canSpend?.()); ) await this.halt(no, 'limit', key);
 	}
 
 	/** Крок не вдався: бриф стоїть, поки гравець не натисне «Спробувати ще раз» або «Кинути». Паралельні збої чекають разом. */
-	private async halt(message: string, code: 'model' | 'limit') {
+	private async halt(message: string, code: 'model' | 'limit', key: string) {
+		this.alive();
+		if (!this.failed.has(key)) {
+			this.failed.add(key);
+			this.write({ k: 'halt', step: key });
+		}
 		if (!this.halted.length) {
 			this.state.stuck = { phase: this.state.phase, status: this.state.status, message, code };
 			this.thinking = {};
@@ -785,7 +806,7 @@ export class Run {
 				const last = this.state.verdicts.at(-1);
 				const picks = [...new Set(d.picks)].filter((i) => i >= 0 && i < n).sort((a, b) => a - b);
 				// Нічого не брати можна, лише коли клієнт сам дозволив лишити все як є.
-				if (!picks.length && last?.need !== 0) return 'Відміть хоча б одну правку.';
+				if (!picks.length && last?.need !== 0) return 'Познач хоча б одну правку.';
 				if (last?.clash?.every((i) => picks.includes(i))) return 'Ці дві правки суперечать одна одній. Обери чию.';
 				d = { action: 'retry', picks };
 			}
@@ -1066,16 +1087,18 @@ export class Run {
 			return;
 		}
 		const rounds = this.state.verdicts.filter((v) => v.stage === 'core' && v.verdict === 'rework');
-		const taken = rounds.flatMap((v) => (v.picked ?? []).map((i) => v.demands[i]));
-		const candidates = [...new Set([...taken, ...this.heard])];
+		// Убити ідею могла лише взята правка, і то з кола, після якого ідея, назва чи слоган справді змінились.
+		const hits = rounds.filter((v) => v.hit?.some((x) => x === 'idea' || x === 'name' || x === 'slogan'));
+		const candidates = [...new Set((hits.length ? hits : rounds).flatMap((v) => (v.picked ?? []).map((i) => v.demands[i])))];
 		let killer = guessKiller(rounds);
 		try {
 			const r = await this.once({
 				label: 'judge', soft: true, purpose: 'gpt', who: 'judge', model: this.deps.models.gpt, system: JUDGE_CARD, user: prompt.judge(first, now, candidates), schema: SCHEMA.judge,
-				fake: () => fake.judge(rounds.filter((v) => v.hit?.some((x) => x === 'idea' || x === 'name' || x === 'slogan')).length, candidates.indexOf(killer ?? '')),
+				fake: () => fake.judge(rounds.filter((v) => v.hit?.includes('idea')).length, candidates.indexOf(killer ?? '')),
 				take: (j) => normJudge(j, candidates)
 			});
-			this.state.ideaState = r.state;
+			// Ідея слово в слово та сама — «нічого не лишилось» про неї не скажеш, хай як змінились назва і слоган.
+			this.state.ideaState = r.state === 'dead' && first.idea === now.idea ? 'crippled' : r.state;
 			killer = r.killer ?? killer;
 		} catch (e) {
 			if (isAbortError(e)) throw e;
@@ -1144,7 +1167,7 @@ export class Run {
 			this.state.editAvailable = false;
 			this.record(you, d.notes.map((n) => `Твоя правка: ${n}`));
 			this.note('Твої правки', d.notes);
-			await this.rework(stage, 'керівник агенції', d.notes);
+			await this.rework(stage, 'керівник агенції', d.notes, concerns(d.notes.map((text) => ({ text }))));
 		}
 		this.state.editAvailable = false;
 		this.record(you, ['Показав клієнту']);
@@ -1177,8 +1200,8 @@ export class Run {
 				this.state.clientInOffice = false;
 				// Свій бриф: гравець — розумний замовник, тож команда виконує суть правки, а не вписує її дослівно.
 				const before = cardOf(this.state.elements);
-				await this.rework(stage, 'керівник агенції', d.notes);
-				if (stage === 'core') this.stamp(round, d.notes[0], before);
+				await this.rework(stage, 'керівник агенції', d.notes, concerns(d.notes.map((text) => ({ text }))));
+				if (stage === 'core') this.stamp(round, d.notes.map((text) => ({ text })), before);
 				for (const r of ROLES) this.tire(r, 3);
 				this.idle();
 				this.phase(playerPhase, 'Переробили під твої правки. Тепер подивись очима клієнта', { strategist: 'table', copywriter: 'table', designer: 'table' });
@@ -1197,10 +1220,13 @@ export class Run {
 			// Клієнт глянув на людей: від цього, а не від роботи, залежить, скільки він поступиться.
 			const seen = last ? null : await this.look(stage);
 			const count = mix ? mixSize(mix) + returned.length : 0;
-			const promised = seen && mix ? needFor(count, mix.serious + returned.filter((x) => x.kind === 'fear').length, { vibe: seen.vibe, ...(second ? { by: [0, 1], clash: [0, 1] } : {}) }) : 0;
-			const vibe = seen ? { vibe: seen.vibe, need: promised, n: count, pair: !!second } : undefined;
+			const scary = mix ? mix.serious + returned.filter((x) => x.kind === 'fear').length : 0;
+			const terms: PickRule = { vibe: seen?.vibe, ...(second ? { by: [0, 1], clash: [0, 1] } : {}) };
+			const promised = seen && mix ? needFor(count, scary, terms) : 0;
+			const vibe = seen ? { vibe: seen.vibe, need: promised, n: count, pair: !!second, hint: needsHint(count, scary, terms) } : undefined;
 			const again = returned.map((x) => x.text);
-			const asked = this.state.verdicts.flatMap((v) => v.demands).filter((x) => !again.includes(x) && !this.forgiven.includes(x));
+			const asked = [...new Set(this.state.verdicts.flatMap((v) => v.demands))].filter((x) => !again.includes(x) && !this.forgiven.includes(x));
+			const did = last ? [...new Set(this.state.verdicts.filter((v) => v.stage === stage).flatMap((v) => (v.picked ?? []).map((i) => v.demands[i])))] : undefined;
 			// Телевізор просить один раз: далі його або взяли, або він сам вернеться серед непочутого.
 			const budget = stage === 'content' && round === 1 ? this.state.brief.budget : undefined;
 			const back = returned;
@@ -1208,7 +1234,7 @@ export class Run {
 			const c: ClientTurn = await this.once({
 				label: `client:${stage}`, purpose: 'client', who: 'client', model: this.deps.models.client, system: clientCard(this.state.brief.client, this.state.brief.text),
 				user: prompt.client({
-					items, stage, round, last, gender, mix, budget, vibe, asked, returned: back, forgiven: this.forgiven, kept, second,
+					items, stage, round, last, gender, mix, budget, vibe, asked, done: did, returned: back, forgiven: this.forgiven, kept, second,
 					extra: stage === 'content' ? `Бренд-платформу (${this.state.elements.name?.text}, «${this.state.elements.slogan?.text}») ти вже затвердив.` : undefined,
 					hints: last ? [] : this.hints(stage, round), adviser: this.adviser(round)
 				}),
@@ -1222,25 +1248,25 @@ export class Run {
 			this.tick();
 			this.idle();
 			const n = c.demands.length;
-			const need = seen ? needFor(n, c.cringe.length, { vibe: seen.vibe, by: c.by, clash: c.clash }) : 0;
-			const line = seen ? this.vibeLine(seen.vibe, need, n, need === promised && c.vibeLine && numbersFit(c.vibeLine, need, n) ? c.vibeLine : '', `${stage}:${round}`, !!c.clash) : '';
+			const rule: PickRule = { vibe: seen?.vibe, by: c.by, clash: c.clash };
+			const need = seen ? needFor(n, c.cringe.length, rule) : 0;
+			const line = seen ? this.vibeLine(seen.vibe, need, n, need === promised ? c.vibeLine : '', `${stage}:${round}`, !!c.clash, needsHint(n, c.cringe.length, rule)) : '';
 			const lines = spoken(c, line, second);
 			const v: ClientVerdict = {
-				stage, round, reaction: c.reaction, lines, demands: c.demands, cringe: c.cringe, kinds: c.kinds, verdict: c.verdict, mood: c.mood,
+				stage, round, rounds, ...(extended ? { extra: true } : {}), reaction: c.reaction, lines, demands: c.demands, cringe: c.cringe, kinds: c.kinds, verdict: c.verdict, mood: c.mood,
 				...(seen ? { vibe: seen.vibe, energy: seen.energy, need, needCringe: needsCringe(seen.vibe, c.cringe.length), vibeLine: line } : {}),
 				...(c.by && c.clash ? { by: c.by, clash: c.clash } : {})
 			};
 			for (const x of lines) this.say('client', x, 'client');
 			this.state.verdicts = [...this.state.verdicts, v];
 			this.record(them, [`Коло ${round}: ${lines.join(' / ')}`, `Підсумок: ${c.reaction}`, ...c.demands.map((x, i) => `Вимога${second && c.by ? ` (${c.by[i] ? second.name : name})` : ''}: ${x}`)]);
-			if (c.verdict === 'ok') this.cheer(stage === 'core' ? 6 : 8);
-			else this.cheer(-5);
-
 			this.note(c.verdict === 'ok' ? `${name} у захваті` : `${name} хоче правок`, [c.reaction, ...c.demands], true);
 			// Статус і люди не видають вирок наперед: спершу клієнт договорить, потім відкриється вікно.
 			this.phase(decisionPhase, `${name} каже, що думає`);
 			for (const r of ROLES) this.agent(r, 'idle', 'слухає клієнта');
 			const d = await this.wait([decisionPhase]);
+			// Мораль міняється вже після вікна: смужки в офісі не мають видати вирок, поки клієнт ще говорить.
+			this.cheer(c.verdict !== 'ok' ? -5 : stage === 'core' ? 6 : 8);
 			if (c.verdict === 'ok') {
 				this.state.clientInOffice = false;
 				return true;
@@ -1253,23 +1279,32 @@ export class Run {
 				return false;
 			}
 			// Гравець відмітив, які правки беремо. Клієнта почули — решту він відпускає назавжди; ні — вона повернеться.
-			const picks = d.action === 'retry' && d.picks ? d.picks : c.demands.map((_, i) => i).filter((i) => i !== c.clash?.[1]);
-			const pm = pickMood(c.mood, n, picks, c.cringe, { vibe: v.vibe, by: v.by, clash: v.clash });
+			const chosen = d.action === 'retry' && d.picks ? d.picks : c.demands.map((_, i) => i).filter((i) => i !== c.clash?.[1]);
+			const pm = pickMood(c.mood, n, chosen, c.cringe, rule);
+			// Зайве коло буває раз на етап. Не почули й удруге — він дописує обовʼязкове сам: ігнорувати його не вигідніше, ніж торгуватись.
+			const pushed = !pm.ok && extended;
+			const picks = pushed ? completePicks(n, chosen, c.cringe, rule) : [...chosen];
+			const forced = picks.filter((i) => !chosen.includes(i));
 			const TAG: Record<string, string> = { air: '(смакова дрібниця) ', question: '(питання про сенс) ', fear: '(страх) ' };
 			const skipped = c.demands.flatMap((text, i): Returned[] => (picks.includes(i) ? [] : [{ text, kind: c.kinds[i], ...(c.by ? { by: c.by[i] } : {}) }]));
 			const patch = (p: Partial<ClientVerdict>) => (this.state.verdicts = this.state.verdicts.map((x) => (x.stage === stage && x.round === round ? { ...x, ...p } : x)));
-			patch({ picked: picks, mood: pm.mood, satisfied: pm.ok });
-			if (stage === 'core') this.heard.push(...[c.opening, ...voiced(c).filter((i) => picks.includes(i)).map((i) => c.says[i])].filter(Boolean));
+			patch({ picked: [...picks], mood: pm.mood, satisfied: pm.ok, ...(forced.length ? { forced } : {}) });
 			this.record(them, [
-				...(picks.length ? [`Беремо в роботу: ${picks.map((i) => c.demands[i]).join('; ')}`] : ['Лишили як є']),
-				...(skipped.length ? [`${pm.ok ? 'Можна не робити' : 'Не взяли'}: ${skipped.map((x) => x.text).join('; ')}`] : [])
+				...(chosen.length ? [`Беремо в роботу: ${chosen.map((i) => c.demands[i]).join('; ')}`] : ['Лишили як є']),
+				...(forced.length ? [`${name} ${gender === 'f' ? 'дописала сама' : 'дописав сам'}: ${forced.map((i) => c.demands[i]).join('; ')}`] : []),
+				...(skipped.length ? [`${pm.ok || extended ? 'Можна не робити' : 'Не взяли'}: ${skipped.map((x) => x.text).join('; ')}`] : [])
 			]);
-			if (skipped.length) this.say('client', partingLine(pm.ok, gender, `${this.id}:part:${stage}:${round}`), 'client');
-			if (pm.ok) this.forgiven.push(...skipped.map((x) => x.text));
-			else if (!extended) {
+			const bye = `${this.id}:part:${stage}:${round}`;
+			if (pushed) this.say('client', pushedLine(gender, bye), 'client');
+			else if (skipped.length) this.say('client', partingLine(pm.ok, gender, bye, !picks.length), 'client');
+			if (pm.ok || pushed) this.forgiven.push(...skipped.map((x) => x.text));
+			else {
 				extended = true;
 				rounds++;
-				returned = skipped;
+				// З пари, що суперечить, вертається лише його половина: обох разом однаково не виконати, а порізно вони вже не пара.
+				const rival = c.by && c.clash?.every((i) => !picks.includes(i)) ? c.demands[c.clash.find((i) => c.by![i] === 1)!] : undefined;
+				returned = skipped.filter((x) => x.text !== rival);
+				if (rival) this.forgiven.push(rival);
 				this.note(`${name} відчуває, що ${gender === 'f' ? 'її' : 'його'} не почули: буде ще одне коло`);
 				this.cheer(-3);
 			}
@@ -1283,7 +1318,7 @@ export class Run {
 			if (this.state.brief.tier === 2 && !this.state.brief.custom && !advised) {
 				advised = true;
 				const v = await this.advise(stage, items, c, picks, seen?.vibe === 'fresh');
-				patch({ demands: c.demands, kinds: c.kinds, picked: picks, adviser: v });
+				patch({ demands: [...c.demands], kinds: [...c.kinds], picked: [...picks], adviser: v });
 				this.record(them, [`${v.who.charAt(0).toUpperCase()}${v.who.slice(1)}: ${v.line}`]);
 			}
 			const taken = picks.map((i) => c.demands[i]);
@@ -1293,7 +1328,7 @@ export class Run {
 			const before = cardOf(this.state.elements);
 			await this.rework(stage, 'клієнт', stage === 'core' ? tagged : taken, concerns(picks.map((i) => ({ text: c.demands[i], kind: c.kinds[i] }))));
 			patch({ hit: [...this.state.changed] });
-			if (stage === 'core') this.stamp(round, taken[0], before);
+			if (stage === 'core') this.stamp(round, picks.map((i) => ({ text: c.demands[i], kind: c.kinds[i] })), before);
 			for (const r of ROLES) this.tire(r, 3);
 			// Після переробки — знову зведення: гравець бачить, яким став проєкт, і несе клієнту.
 			this.idle();
@@ -1343,8 +1378,6 @@ export class Run {
 
 	/** Від чого клієнт відмовився сам: більше не просить. */
 	private forgiven: string[] = [];
-	/** Що він казав уголос про платформу (без реплік про правки, яких не взяли): серед цього шукаємо фразу, що вбила ідею. */
-	private heard: string[] = [];
 	private vibeLines: string[] = [];
 
 	/** Знімок команди очима клієнта. */
@@ -1361,18 +1394,24 @@ export class Run {
 	}
 
 	/** Його слова про команду: власні, а як промовчав чи збився з числом — з набору, без повторів за бриф. */
-	private vibeLine(vibe: NonNullable<ClientVerdict['vibe']>, need: number, n: number, own: string, key: string, pair: boolean): string {
-		let line = own;
-		for (let i = 0; i < 12 && (!line || this.vibeLines.includes(line)); i++) line = vibeLine(vibe, need, n, this.state.brief.client.gender, `${this.id}:vibe:${key}:${i}`, pair);
+	private vibeLine(vibe: NonNullable<ClientVerdict['vibe']>, need: number, n: number, own: string, key: string, pair: boolean, hint: boolean): string {
+		const seed = `${this.id}:vibe:${key}`;
+		const fits = own && numbersFit(own, need, n, pair) && !said(own, this.vibeLines);
+		let line = fits ? own : vibeLine(vibe, need, n, this.state.brief.client.gender, seed, pair, this.vibeLines);
 		this.vibeLines.push(line);
+		if (!namesCount(line, need, n, pair)) line = `${line} ${countTail(need, n, pair)}`;
+		// Узяв рівно стільки, скільки сказано, а він незадоволений — так не можна: умову про серйозну він каже сам.
+		if (hint && !hinted(line)) line = `${line} ${hintLine(`${seed}:hint`)}`;
 		return line;
 	}
 
 	/** Картка команди до й після правок: на неї лягає репліка клієнта. */
-	private stamp(round: number, line: string, before: CoreCard) {
+	private stamp(round: number, taken: { text: string; kind?: string }[], before: CoreCard) {
+		const after = cardOf(this.state.elements);
+		const line = culprit(before, after, taken);
 		const short = line.length <= 80 ? line : `${line.slice(0, 79).replace(/\s+\S*$/u, '')}…`;
 		const full = (['idea', 'name', 'slogan'] as const).some((x) => this.state.changed.includes(x));
-		this.state.stamp = { round, line: short, before, after: cardOf(this.state.elements), full };
+		this.state.stamp = { round, line: short, before, after, full };
 	}
 
 	/** Узгоджена переробка: позиціонування → назва й слоган → знак (або канали). crew — кого правки стосуються. */
@@ -1569,7 +1608,7 @@ export class Run {
 
 	/** Одна картинка: файл на диску й рядок у журналі. Збій — теж результат: бриф іде далі без неї. */
 	private async draw(key: string, j: { id: string; prompt: string; aspect: '1:1' | '16:9' }, refs: { mime: string; data: Buffer }[]): Promise<ImageEntry> {
-		await this.budget();
+		await this.budget(key);
 		const started = Date.now();
 		const e: ImageEntry = { k: 'image', key, t: new Date().toISOString(), prompt: j.prompt, ms: 0, usd: 0 };
 		try {
@@ -1581,14 +1620,19 @@ export class Run {
 			writeFileSync(join(dir, file), img.data);
 			e.file = file;
 		} catch (err) {
-			if (isAbortError(err)) throw err;
 			e.usd ||= Number((err as { usd?: number }).usd) || 0;
+			if (isAbortError(err) || this.abort.signal.aborted) {
+				if (e.usd) this.deps.onSpend?.('gemini', e.usd);
+				else if (!this.deps.images.demo) this.deps.onUnseen?.(UNSEEN_USD.image);
+				throw err;
+			}
 			e.error = String((err as Error).message).slice(0, 120);
 			log('warn', 'image_failed', { run: this.id, id: j.id, msg: e.error });
 		}
 		e.ms = Date.now() - started;
 		if (e.usd) this.deps.onSpend?.('gemini', e.usd);
 		this.alive();
+		this.failed.delete(key);
 		this.write(e);
 		return e;
 	}
@@ -1603,10 +1647,10 @@ export class Run {
 		for (const r of this.halted.splice(0)) r();
 	}
 
-	/** Гравець кинув бриф. Якщо той стояв через збій — це не його провина, і бриф повертається у вхідні. */
+	/** Гравець кинув бриф. Якщо той стояв через збій або саме повторює крок, що не вдався, — це не його провина, і бриф повертається у вхідні. */
 	drop() {
 		if (this.state.result) return;
-		const technical = this.state.phase === 'stuck';
+		const technical = this.state.phase === 'stuck' || this.failed.size > 0;
 		this.stop();
 		this.finish('dropped', technical);
 	}

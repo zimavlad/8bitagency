@@ -68,3 +68,22 @@ it('підбір: десять промахів — і чверть години
 	expect(locked('owner:b', 1000)).toBe(false);
 	expect(locked('owner:a', 1000 + 15 * 60_000 + 1)).toBe(false);
 });
+
+describe('пачка одночасних спроб', () => {
+	it.each([
+		['пароль гри', () => import('../../routes/login/+page.server'), 'default', 'password'],
+		['ключ власника', () => import('../../routes/owner/+page.server'), 'enter', 'key']
+	] as const)('%s: перевіряємо не більше десяти, решта — «зачекай»', async (_, load, action, field) => {
+		vi.stubEnv('GAME_PASSWORD', 'game-password');
+		const { actions } = await load();
+		const run = (actions as Record<string, (e: never) => Promise<{ status: number }>>)[action];
+		const who = `10.0.0.${field.length}`;
+		const got = await Promise.all(Array.from({ length: 40 }, (_, i) => {
+			const body = new FormData();
+			body.set(field, `guess-number-${i}`);
+			return run({ request: new Request('http://x/', { method: 'POST', body }), cookies: { set: () => undefined }, url: new URL('http://x/'), getClientAddress: () => who } as never);
+		}));
+		expect(got.filter((r) => r.status === 401)).toHaveLength(10);
+		expect(got.filter((r) => r.status === 429)).toHaveLength(30);
+	});
+});

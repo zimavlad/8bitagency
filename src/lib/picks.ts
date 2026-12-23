@@ -57,6 +57,46 @@ export function pickMood(base: number, n: number, picks: number[], cringe: numbe
 	const both = !!rule.clash && rule.clash.every((i) => got.has(i));
 	const heard = !rule.by || !need || ([0, 1] as const).every((who) => !rule.by!.includes(who) || [...got].some((i) => rule.by![i] === who));
 	const ok = k >= need && (!needCringe || hit) && !both && heard;
-	const raw = base + k * 6 + (hit ? 10 : 0);
-	return { mood: Math.round(ok ? Math.min(95, Math.max(65, raw)) : Math.max(5, Math.min(55, raw))), ok, k, need, needCringe };
+	// Шкала росте від кожної галочки однаково: стрибок на одній видав би, котра з правок кринжова.
+	const raw = base + k * 6;
+	return { mood: Math.round(ok ? Math.min(95, Math.max(65, raw)) : Math.max(5, Math.min(k >= need ? 64 : 55, raw))), ok, k, need, needCringe };
+}
+
+/**
+ * Що про вибір можна сказати гравцеві, не видавши, котра з правок «кринжова».
+ * maybe — число набрано, а чи є серед узятих серйозна, знає лише гра: тоді й настрій, і текст однакові за будь-якої відповіді.
+ */
+export type Outlook = 'few' | 'unheard' | 'maybe' | 'ok';
+export function outlook(base: number, n: number, picks: number[], cringe: number[] = [], rule: PickRule = {}): { mood: number; state: Outlook } {
+	const pm = pickMood(base, n, picks, cringe, rule);
+	if (pm.k < pm.need) return { mood: pm.mood, state: 'few' };
+	if (rule.by && pm.need && ([0, 1] as const).some((who) => rule.by!.includes(who) && !picks.some((i) => rule.by![i] === who))) return { mood: Math.min(55, pm.mood), state: 'unheard' };
+	if (pm.needCringe && pm.k <= n - cringe.length) return { mood: Math.max(5, Math.min(59, base + pm.k * 6)), state: 'maybe' };
+	return { mood: pm.mood, state: pm.ok ? 'ok' : 'few' };
+}
+
+/**
+ * Самого числа мало: узявши рівно стільки, можна обійтись дрібницями, а клієнт чекає хоч однієї серйозної.
+ * Тоді він мусить сказати це вголос, інакше гравець виконав сказане і не розуміє, за що зайве коло.
+ */
+export function needsHint(n: number, cringeCount: number, rule: PickRule = {}): boolean {
+	return needsCringe(rule.vibe ?? 'normal', cringeCount) && needFor(n, cringeCount, rule) <= n - cringeCount;
+}
+
+/** Клієнта не почули вдруге: він сам дописує у список те, чого бракує до задоволеного. Спершу серйозну, далі за порядком: непочуті стоять першими. */
+export function completePicks(n: number, picks: number[], cringe: number[] = [], rule: PickRule = {}): number[] {
+	const out = [...picks];
+	const free = (i: number) => !out.includes(i) && !(rule.clash?.includes(i) && rule.clash.some((x) => out.includes(x)));
+	const all = Array.from({ length: n }, (_, i) => i);
+	for (let pm = pickMood(0, n, out, cringe, rule); !pm.ok; pm = pickMood(0, n, out, cringe, rule)) {
+		const deaf = rule.by && pm.need ? ([0, 1] as const).find((who) => rule.by!.includes(who) && !out.some((i) => rule.by![i] === who)) : undefined;
+		const want = [
+			(i: number) => pm.needCringe && !out.some((x) => cringe.includes(x)) && cringe.includes(i),
+			(i: number) => deaf !== undefined && rule.by![i] === deaf,
+			() => pm.k < pm.need
+		].map((f) => all.find((i) => free(i) && f(i))).find((i) => i !== undefined);
+		if (want === undefined) break;
+		out.push(want);
+	}
+	return out.sort((a, b) => a - b);
 }

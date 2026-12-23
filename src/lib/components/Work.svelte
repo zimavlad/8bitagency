@@ -16,6 +16,7 @@
 	const STAGES = ['Бренд-платформа', 'Комунікація', 'Оплата'];
 	const COMMS: RunPhase[] = ['content', 'images', 'player_content', 'rework_content', 'client_content', 'client_decision_content'];
 	const phase = $derived(run.phase === 'stuck' && run.stuck ? run.stuck.phase : run.phase);
+	const alert = $derived(run.event?.kind === 'alert');
 	const stopped = $derived(run.phase === 'stuck' || run.phase === 'failed');
 	const stageIdx = $derived(phase === 'done' || phase === 'failed' ? 2 : COMMS.includes(phase) ? 1 : 0);
 	const HISTORY: { key: StepKey; title: string }[] = [
@@ -66,7 +67,7 @@
 		{/each}
 	</ol>
 
-	{#if task && !waiting && !stopped}
+	{#if task && !waiting && !stopped && !alert}
 		<div class="task panel" aria-live="polite">
 			<div class="tl"><span>{task.label || run.status}</span><span class="faint px">крок {Math.min(task.done + 1, task.total)} з {task.total}</span></div>
 			<div class="track"><b style:width="{fill}%"></b>{#each Array(Math.max(0, task.total - 1)) as _, i}<i style:left="{((i + 1) / task.total) * 100}%"></i>{/each}</div>
@@ -74,11 +75,14 @@
 	{/if}
 	{#if run.steps.length}<button class="btn sm ghost hist" onclick={() => (history = true)}><Icon name="eye" size={14} />Що було</button>{/if}
 
-	<div class="status panel" class:gold={waiting} aria-live="polite">
-		{#if run.paused}<Icon name="pause" size={16} />{:else if busy}<span class="spin" aria-hidden="true"></span>{/if}
-		<span>{run.paused ? 'Пауза' : stopped ? 'Крок не вдався' : run.status}</span>
-		{#if run.paused}<button class="btn sm primary go" onclick={() => live.pause(false)}><Icon name="play" size={14} />Продовжити</button>{/if}
-	</div>
+	<!-- Про тривогу написано на сцені; тут той самий рядок не повторюємо. -->
+	{#if !alert || run.paused}
+		<div class="status panel" class:gold={waiting} aria-live="polite">
+			{#if run.paused}<Icon name="pause" size={16} />{:else if busy}<span class="spin" aria-hidden="true"></span>{/if}
+			<span>{run.paused ? 'Пауза' : stopped ? 'Крок не вдався' : run.status}</span>
+			{#if run.paused}<button class="btn sm primary go" onclick={() => live.pause(false)}><Icon name="play" size={14} />Продовжити</button>{/if}
+		</div>
+	{/if}
 	{#if waiting}<button class="btn human wide" onclick={onOpen}><Icon name="play" size={16} />Твій хід</button>{/if}
 	{#if run.error && !stopped}<p class="err">{run.error}</p>{/if}
 	{#if live.error}<p class="err">{live.error}</p>{/if}

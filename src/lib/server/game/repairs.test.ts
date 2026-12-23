@@ -1,13 +1,14 @@
-import { mkdtempSync } from 'node:fs';
+import { APIUserAbortError } from '@anthropic-ai/sdk';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CUSTOM_FEE, HP_LOSS, HP_SICK, REP_BY_IDEA, REP_OWN, REST, ROLES, dailyCost, type Brief, type Burnout, type Role } from '$lib/types';
-import type { CallOptions } from '../model/client';
+import { isAbortError, type CallOptions } from '../model/client';
 import { FakeModel } from '../model/fake';
 import { FakeImages } from '../model/images';
-import { resetLedgerCache } from '../ledger';
-import { briefsLeft, noteSpend, resetLimits } from '../limits';
+import { ledger, resetLedgerCache } from '../ledger';
+import { briefsLeft, noteSpend, resetLimits, spentToday } from '../limits';
 import { inboxFor } from './briefs';
 import { Game, newGame, seedOf } from './game';
 import { concerns } from './idea';
@@ -182,6 +183,98 @@ describe('кинути після збою — без втрат', () => {
 		again.drop();
 	});
 
+	it('кинув, поки повторна спроба ще в дорозі, — теж не його провина; крок вдався — уже його', async () => {
+		let mode: 'down' | 'slow' | 'ok' = 'down';
+		const { model } = mk((who) => (who === 'copywriter' && mode === 'down' ? http(503) : undefined));
+		const orig = model.call.bind(model);
+		let free = () => undefined as void;
+		model.call = async (p, o) => {
+			if (mode === 'slow' && o.who.endsWith(':copywriter')) await new Promise<void>((r) => (free = r));
+			return orig(p, o);
+		};
+		const stuck = async () => {
+			mode = 'down';
+			const g = game(model);
+			const before = structuredClone(g.state);
+			const run = g.start({ briefId: g.state.inbox[0].id }).run!;
+			await at(run, 'stuck');
+			mode = 'slow';
+			run.decide({ action: 'again' });
+			await new Promise((r) => setTimeout(r, 5));
+			expect(run.state.phase).not.toBe('stuck');
+			return { g, before, run };
+		};
+		const a = await stuck();
+		a.run.drop();
+		free();
+		expect(a.run.state.result).toMatchObject({ technical: true, repDelta: 0 });
+		expect(a.g.state).toMatchObject({ day: a.before.day, money: a.before.money, reputation: a.before.reputation });
+		const b = await stuck();
+		mode = 'ok';
+		free();
+		await at(b.run, 'pick_position');
+		b.run.drop();
+		expect(b.run.state.result!.technical).toBeUndefined();
+		expect(b.g.state.day).toBe(b.before.day + 1);
+	});
+
+	it('сервер перезапустився, поки бриф стояв: повтор іде сам, а кинути досі можна без втрат', async () => {
+		const { model } = mk((who) => (who === 'copywriter' ? http(503) : undefined));
+		const dataDir = tmp('halt');
+		const open = (m: FakeModel) => new Game({ dataDir, player: 'one', model: m, images: new FakeImages(), models: MODELS });
+		const g = open(model);
+		const money = g.state.money;
+		await at(g.start({ briefId: g.state.inbox[0].id }).run!, 'stuck');
+		// Новий сервер, той самий диск; модель ще думає.
+		const slow = new FakeModel({ delayMs: [5000, 5000] });
+		const again = open(slow);
+		const run = again.run(again.state.activeRun!)!;
+		await until(run, () => !run.state.replaying);
+		expect(run.state.phase).not.toBe('stuck');
+		run.drop();
+		expect(run.state.result).toMatchObject({ technical: true });
+		expect(again.state).toMatchObject({ day: 1, money });
+	});
+
+	it('SDK обриває запит помилкою з іменем Error: кинутий бриф не стає «на збої»', async () => {
+		class APIUserAbort extends APIUserAbortError {}
+		expect(new APIUserAbort().name).toBe('Error');
+		expect(isAbortError(new APIUserAbort())).toBe(true);
+		for (const make of [() => new APIUserAbort(), () => new Error('Request was aborted.')]) {
+			const model = new FakeModel();
+			let cut = () => undefined as void;
+			model.call = (_, o) => new Promise((_, no) => { cut = () => no(make()); o.signal?.addEventListener('abort', cut); });
+			const g = game(model);
+			const run = g.start({ briefId: g.state.inbox[0].id }).run!;
+			await new Promise((r) => setTimeout(r, 5));
+			run.drop();
+			await new Promise((r) => setTimeout(r, 10));
+			expect(run.state.phase).toBe('done');
+			expect(run.state.stuck).toBeUndefined();
+			expect(run.state.result!.technical).toBeUndefined();
+		}
+	});
+
+	it('передплату вже витратили: у борг не заганяємо, але й задарма її не лишаємо', async () => {
+		let down = true;
+		const g = game(mk((who) => (down && who === 'client' ? http(500) : undefined)).model);
+		const brief = structuredClone(g.state.inbox[0]);
+		const { run } = g.start({ briefId: brief.id });
+		await at(run!, 'stuck');
+		g.state.money = 100;
+		run!.drop();
+		expect(g.state.money).toBe(0);
+		expect(g.state.over).toBeNull();
+		const back = g.state.inbox[0];
+		const owed = brief.prepay - 100;
+		expect(back).toMatchObject({ id: brief.id, prepay: 100, fee: brief.fee - owed });
+		// Разом за бриф однаково вийде рівно чек: решта та сама, передплата — без уже витраченого.
+		expect(back.fee - back.prepay).toBe(brief.fee - brief.prepay);
+		down = false;
+		g.start({ briefId: brief.id });
+		expect(g.state.money).toBe(100);
+	});
+
 	it('кинув сам, коли нічого не ламалось, — як і раніше, день і репутація', async () => {
 		const g = game(new FakeModel());
 		const { run } = g.start({ briefId: g.state.inbox[0].id });
@@ -230,6 +323,88 @@ describe('денний ліміт сервера', () => {
 	});
 });
 
+describe('обірваний запит теж коштує', () => {
+	it('«почав — кинув» зі запитом у дорозі: оцінка йде в денну межу, а видимий рахунок не чіпаємо', async () => {
+		const model = new FakeModel({ delayMs: [5000, 5000] });
+		Object.defineProperty(model, 'demo', { value: false });
+		// Дрібні запити перед розбором брифу минають одразу: рахуємо тих, хто кинув на творчому.
+		const slow = model.call.bind(model), quick = new FakeModel();
+		model.call = (p, o) => (o.purpose === 'read' ? slow(p, o) : quick.call(p, o));
+		const dataDir = tmp('unseen');
+		const seen = ledger(dataDir).claude.spent;
+		let n = 0;
+		for (; n < 200; n++) {
+			const sent = model.requests.length;
+			const g = new Game({ dataDir, saveFile: join(dataDir, `${n}.json`), player: `p-${n}`, model, images: new FakeImages(), models: MODELS });
+			const { run, code } = g.start({ briefId: g.state.inbox[0].id });
+			if (!run) { expect(code).toBe('server_cap'); break; }
+			await until(run, () => model.requests.length > sent);
+			run.drop();
+			await new Promise((r) => setTimeout(r, 1));
+		}
+		// Без оцінки, з самою підлогою за старт, їх було б девʼяносто.
+		expect(n).toBeGreaterThan(5);
+		expect(n).toBeLessThan(40);
+		expect(ledger(dataDir).claude.spent).toBe(seen);
+	});
+
+	it('у демо нічого не рахуємо', async () => {
+		const g = game(new FakeModel({ delayMs: [5000, 5000] }));
+		const { run } = g.start({ briefId: g.state.inbox[0].id });
+		await new Promise((r) => setTimeout(r, 1));
+		run!.drop();
+		await new Promise((r) => setTimeout(r, 1));
+		expect(spentToday()).toBe(0);
+	});
+});
+
+describe('диск підвів', () => {
+	/** Файл там, де має бути тека: будь-який запис усередину падає, хто б не запускав тест. */
+	const wall = () => { const f = join(tmp('wall'), 'file'); writeFileSync(f, ''); return join(f, 'dir'); };
+
+	it('рахунок і сейв не записались — бриф іде, а денна межа однаково рахує', async () => {
+		const model = new FakeModel();
+		Object.defineProperty(model, 'demo', { value: false });
+		const orig = model.call.bind(model);
+		model.call = async (p, o) => ({ ...(await orig(p, o)), model: p.model, usage: { input_tokens: 1000, output_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } });
+		const dataDir = wall();
+		resetLedgerCache(dataDir);
+		const g = new Game({ dataDir, player: 'one', model, images: new FakeImages(), models: MODELS });
+		const { run, error } = g.start({ briefId: g.state.inbox[0].id });
+		expect(error).toBeUndefined();
+		await at(run!, 'pick_position');
+		expect(run!.state.stuck).toBeUndefined();
+		expect(spentToday()).toBeGreaterThan(0);
+		run!.drop();
+		expect(g.state.activeRun).toBeNull();
+		expect(g.start({ briefId: g.state.inbox[0].id }).run).toBeTruthy();
+	});
+});
+
+describe('перший деплой із журналами', () => {
+	const old = (player: string, custom = false) => {
+		const dataDir = tmp('legacy');
+		const s = newGame(3);
+		const brief = { ...s.inbox[0], ...(custom ? { custom: true, client: { ...s.inbox[0].client, name: 'Ти' } } : {}) };
+		Object.assign(s, { activeRun: 'rold1', money: s.money + brief.prepay, inbox: s.inbox.slice(1), taken: [brief.id] });
+		mkdirSync(join(dataDir, 'runs'));
+		writeFileSync(join(dataDir, 'save.json'), JSON.stringify(s));
+		writeFileSync(join(dataDir, 'runs', 'rold1.json'), JSON.stringify({ player, state: { brief, phase: 'naming', result: null } }));
+		return { g: new Game({ dataDir, player: 'one', model: new FakeModel(), images: new FakeImages(), models: MODELS }), brief, money: s.money };
+	};
+	it('бриф, що йшов на старому сервері, вертається у вхідні з архіву', () => {
+		const { g, brief, money } = old('one');
+		expect(g.state).toMatchObject({ activeRun: null, money: money - brief.prepay, taken: [] });
+		expect(g.state.inbox[0]).toEqual(brief);
+		expect(old('one', true).g.state.inbox[0].client.name).toBe('Замовник');
+	});
+	it('архів чужий — не чіпаємо нічого, крім слота', () => {
+		const { g, brief, money } = old('someone');
+		expect(g.state).toMatchObject({ activeRun: null, money });
+		expect(g.state.inbox.map((b) => b.id)).not.toContain(brief.id);
+	});
+});
+
 describe('пауза', () => {
 	it('посеред паралельних кроків не вішає жодного з них', async () => {
 		const model = new FakeModel({ delayMs: [1, 3] });
@@ -271,7 +446,15 @@ describe('кого стосується правка', () => {
 		['fear', 'Поставте на знак герб міста', ['designer']],
 		['fear', 'Раніше такого не було, давайте як у всіх', ['copywriter']],
 		['fear', 'Зробіть, як у конкурента', ['copywriter', 'strategist']],
-		['', 'Щось не те', ['copywriter', 'designer', 'strategist']]
+		// Колір і «знак якості» — ще не логотип: страх про них однаково читає копірайтер.
+		['fear', 'Приберіть із дошки червоний, люди злякаються', ['copywriter', 'designer']],
+		['fear', 'Поставте на дошку знак якості', ['copywriter']],
+		['fear', 'Замініть знаки оклику на крапки', ['copywriter']],
+		['', 'Щось не те', ['copywriter', 'designer', 'strategist']],
+		// Без типу — правка керівника у своєму брифі.
+		['', 'більше гумору', ['copywriter', 'designer', 'strategist']],
+		['', 'зробіть лого синім', ['designer']],
+		['', 'Прибери з переваги все про посуд', ['strategist']]
 	])('%s «%s»', (kind, text, want) => expect(who([kind, text])).toEqual(want));
 	it('кілька правок — усі, кого вони стосуються', () => {
 		expect(who(['air', 'Лого більше'], ['fear', 'Допишіть до ідеї слово «преміум»'])).toEqual(['copywriter', 'designer']);
@@ -321,6 +504,11 @@ describe('здоровʼя', () => {
 		const { run } = g.start({ briefId: g.state.inbox[0].id });
 		expect(ROLES.map((r) => run!.state.agents[r].hp)).toEqual([80, 41, 63]);
 		run!.drop();
+	});
+
+	it('стрес від половини — мінус одиниця здоровʼя за день; межа вигорання бʼє значно дужче', () => {
+		expect(HP_LOSS.mid).toBe(1);
+		expect(HP_LOSS.high).toBeGreaterThan(HP_LOSS.mid);
 	});
 
 	it('стрес забирає щоранку; дійшло до краю — лікарняний, і без вихідного бриф не взяти', async () => {

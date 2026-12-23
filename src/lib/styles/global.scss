@@ -166,6 +166,13 @@ button {
 		--b-hi: #ffd780;
 		--b-lo: #9a6a1c;
 		--b-ink: #2a1a05;
+		/* пригашене золото — бруднокоричневе: неактивна сіра, як усі */
+		&:disabled {
+			--b: var(--surface-3);
+			--b-hi: #4f5665;
+			--b-lo: #22252c;
+			--b-ink: var(--text);
+		}
 	}
 	&.danger {
 		--b: #b94a3a;
